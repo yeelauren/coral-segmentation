@@ -46,7 +46,7 @@ from mermaidseg.model.eval import Evaluator
 from mermaidseg.model.meta import MetaModel
 from mermaidseg.model.train import train_model
 
-DEFAULT_ROOT = Path("/Users/lauren/projects/mermaid-segmentation/data/coralnet_local_subset")
+DEFAULT_ROOT = Path("data/coralnet_local_subset")
 
 
 class LocalCoralNetDataset(CoralNetDataset):
@@ -159,6 +159,15 @@ def build_split(
     )
 
 
+def _to_json(value: Any) -> Any:
+    """Serialize numpy/torch values (per-class metric arrays) as plain lists."""
+    if isinstance(value, (np.ndarray, torch.Tensor)):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    return str(value)
+
+
 def _device(name: str) -> torch.device:
     if name != "auto":
         return torch.device(name)
@@ -195,7 +204,7 @@ def main() -> None:
     ap.add_argument("--device", default="auto", help="auto, mps, cuda or cpu")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--per-class", action="store_true", help="also log per-class IoU and F1")
-    ap.add_argument("--out", type=Path, default=Path("local_runs"))
+    ap.add_argument("--out", type=Path, default=Path("data/local_runs"))
     args = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -315,7 +324,12 @@ def main() -> None:
 
     args.out.mkdir(parents=True, exist_ok=True)
     out_file = args.out / f"{meta_model.run_name}.json"
-    out_file.write_text(json.dumps({"args": vars(args), "results": results}, default=str, indent=2))
+    payload = {
+        "args": vars(args),
+        "target_id2label": {0: "background", **registry.target_id2label},
+        "results": results,
+    }
+    out_file.write_text(json.dumps(payload, default=_to_json, indent=2))
     logging.info("Wrote %s", out_file)
 
 

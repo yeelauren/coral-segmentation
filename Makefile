@@ -1,5 +1,6 @@
 .PHONY: sync logs lcc-log check kernel \
 	train-local train-local-taxonomical train-local-dual compare-local compare-local-coralnet \
+	local-coralnet local-coralnet-smoke local-coralnet-short local-coralnet-long \
 	sm-sync sm-check sm-validate sm-dry-run sm-launch sm-smoke sm-require-env \
 	sm-jobs sm-status sm-logs sm-errors sm-metrics sm-require-job
 
@@ -70,6 +71,41 @@ compare-local:
 COMPARE_CORALNET_ARGS ?= --n-train 20 --n-val 10 --steps 60
 compare-local-coralnet:
 	HF_HUB_OFFLINE=1 uv run python scripts/diagnostics/local_loss_compare_coralnet.py $(COMPARE_CORALNET_ARGS)
+
+# --- Local CoralNet training on the downloaded subset (no AWS) ---
+# Runs the real dataset -> registry -> train_model path (scripts/diagnostics/local_train_coralnet.py)
+# on data/coralnet_local_subset, on MPS/CUDA/CPU. Val holds out ~15% of every source's images
+# (--val-mode images); use --val-mode source for the whole-source 5086 holdout. Logs + a results
+# JSON (with per-class IoU and class names) land in LOCAL_RUNS_DIR (gitignored under data/).
+# In a worktree, point CORALNET_LOCAL_ROOT at the main checkout's data/coralnet_local_subset.
+CORALNET_LOCAL_ROOT ?= data/coralnet_local_subset
+LOCAL_RUNS_DIR      ?= data/local_runs
+LOCAL_CORALNET_ARGS ?= --val-mode images --per-class --epochs 5 --iters-per-epoch 100 --val-iters 50
+LOCAL_CORALNET_TAG  ?= custom
+
+local-coralnet:
+	mkdir -p $(LOCAL_RUNS_DIR)
+	HF_HUB_OFFLINE=1 uv run python scripts/diagnostics/local_train_coralnet.py \
+		--root $(CORALNET_LOCAL_ROOT) --out $(LOCAL_RUNS_DIR) $(LOCAL_CORALNET_ARGS) \
+		2>&1 | tee $(LOCAL_RUNS_DIR)/$(LOCAL_CORALNET_TAG)-$$(date +%Y%m%d_%H%M%S).log
+
+# ~1 min: a few steps on a small image sample, to check the pipeline end to end.
+local-coralnet-smoke: LOCAL_CORALNET_TAG  = smoke
+local-coralnet-smoke: LOCAL_CORALNET_ARGS = --val-mode images --per-class --max-train-images 40 \
+	--max-val-images 16 --epochs 2 --iters-per-epoch 3 --val-iters 2 --batch-size 4
+local-coralnet-smoke: local-coralnet
+
+# ~10 min on an M-series laptop: 5 epochs x 100 steps, batch 8, 400 fixed val images per epoch.
+local-coralnet-short: LOCAL_CORALNET_TAG  = short
+local-coralnet-short: LOCAL_CORALNET_ARGS = --val-mode images --per-class --epochs 5 \
+	--iters-per-epoch 100 --val-iters 50 --batch-size 8
+local-coralnet-short: local-coralnet
+
+# ~1.5 h on an M-series laptop: 20 epochs x 200 steps, batch 8, 400 fixed val images per epoch.
+local-coralnet-long: LOCAL_CORALNET_TAG  = long
+local-coralnet-long: LOCAL_CORALNET_ARGS = --val-mode images --per-class --epochs 20 \
+	--iters-per-epoch 200 --val-iters 50 --batch-size 8
+local-coralnet-long: local-coralnet
 
 # --- SageMaker TrainingJob (see wiki/SageMaker-Jobs.md) ---
 # Account ARNs in .env (gitignored), loaded by direnv. Login: aws sso login --profile wcs-sso
