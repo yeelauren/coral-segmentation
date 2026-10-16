@@ -7,8 +7,12 @@ come from ``data/coralnet_local_subset`` instead of S3, so it needs no AWS crede
 label mapping and benthic hierarchy come from the public MERMAID API (falling back to the
 committed snapshot / cached hierarchy when offline).
 
-Val is a whole-source holdout (default: source 5086, the one subset source in the configured
-val holdout), so val images come from sources the model never trains on.
+Two val modes:
+
+- ``--val-mode source`` (default): whole-source holdout (source 5086, the one subset source in
+  the configured val holdout), so val images come from sources the model never trains on.
+- ``--val-mode images``: hold out ``--val-fraction`` of the images of *every* source (seeded,
+  at least one per source with 2+ images), so train and val share reefs but not images.
 
 Smoke run (minutes on an Apple-silicon laptop)::
 
@@ -29,7 +33,7 @@ import numpy as np
 import pandas as pd
 import torch
 from PIL import Image
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 from mermaidseg.dataset_reconciliation import (
     SourceLabelRegistry,
@@ -49,16 +53,24 @@ class LocalCoralNetDataset(CoralNetDataset):
     """``CoralNetDataset`` reading the local subset manifest and
     ``images/s<source>/<id>.jpg``.
 
-    ``max_images`` keeps a seeded random sample of whole images (all their points),
-    drawn after the source whitelist/blacklist is applied.
+    ``image_holdout=(role, fraction)`` keeps only the ``role`` ("train" or "val") side
+    of a per-source image holdout (see :func:`holdout_image_keys`). ``max_images`` keeps
+    a seeded random sample of whole images (all their points), drawn after the source
+    whitelist/blacklist and holdout are applied.
     """
 
     def __init__(
-        self, root: Path, max_images: int | None = None, seed: int = 0, **kwargs: Any
+        self,
+        root: Path,
+        max_images: int | None = None,
+        seed: int = 0,
+        image_holdout: tuple[str, float] | None = None,
+        **kwargs: Any,
     ) -> None:
         self.root = Path(root)
         self.max_images = max_images
         self.seed = seed
+        self.image_holdout = image_holdout
         super().__init__(annotations_path=str(self.root / "subset_manifest.parquet"), **kwargs)
 
     def _annotations_uri(self) -> str:
@@ -66,6 +78,13 @@ class LocalCoralNetDataset(CoralNetDataset):
 
     def load_annotations(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         df_annotations, df_images = super().load_annotations()
+        if self.image_holdout is not None:
+            role, fraction = self.image_holdout
+            in_val = _key_index(df_annotations).isin(
+                _key_index(holdout_image_keys(df_images, fraction, self.seed))
+            )
+            df_annotations = df_annotations[in_val == (role == "val")].reset_index(drop=True)
+            df_images = self._derive_df_images_from_annotations(df_annotations)
         keep_sources = self.whitelist_sources or None
         drop_sources = self.blacklist_sources or []
         candidates = df_images[
@@ -75,9 +94,7 @@ class LocalCoralNetDataset(CoralNetDataset):
         if self.max_images is None or len(candidates) <= self.max_images:
             return df_annotations, df_images
         keep = candidates.sample(n=self.max_images, random_state=self.seed)
-        sampled = pd.MultiIndex.from_frame(df_annotations[["source_id", "image_id"]]).isin(
-            pd.MultiIndex.from_frame(keep[["source_id", "image_id"]])
-        )
+        sampled = _key_index(df_annotations).isin(_key_index(keep))
         # Keep filtered-out sources too: CoralNetDataset applies the source filters next and
         # warns about blacklisted ids it can't find.
         filtered_out = ~df_annotations["source_id"].isin(candidates["source_id"].unique())
@@ -89,18 +106,48 @@ class LocalCoralNetDataset(CoralNetDataset):
         return np.array(Image.open(path).convert("RGB"))
 
 
+def _key_index(df: pd.DataFrame) -> pd.MultiIndex:
+    return pd.MultiIndex.from_frame(df[["source_id", "image_id"]])
+
+
+def holdout_image_keys(df_images: pd.DataFrame, fraction: float, seed: int) -> pd.DataFrame:
+    """Pick ``fraction`` of each source's images (at least one if it has 2+) as val.
+
+    Each source draws from its own generator seeded by ``(seed, source_id)``, so the
+    choice for one source doesn't depend on which other sources are present.
+    """
+    picked = []
+    for source_id, group in df_images.groupby("source_id", sort=True):
+        ids = np.sort(group["image_id"].to_numpy())
+        if len(ids) < 2:
+            continue
+        n_val = min(len(ids) - 1, max(1, round(fraction * len(ids))))
+        rng = np.random.default_rng([seed, int(source_id)])
+        picked.append(
+            pd.DataFrame(
+                {"source_id": source_id, "image_id": rng.choice(ids, n_val, replace=False)}
+            )
+        )
+    return pd.concat(picked, ignore_index=True)
+
+
 def build_split(
     root: Path,
     split: str,
     transform: Any,
     padding: int,
+    val_mode: str,
     val_sources: list[int],
+    val_fraction: float,
     max_images: int | None,
     seed: int,
 ) -> LocalCoralNetDataset:
-    source_filter = (
-        {"whitelist_sources": val_sources} if split == "val" else {"blacklist_sources": val_sources}
-    )
+    if val_mode == "images":
+        split_kwargs: dict[str, Any] = {"image_holdout": (split, val_fraction)}
+    elif split == "val":
+        split_kwargs = {"whitelist_sources": val_sources}
+    else:
+        split_kwargs = {"blacklist_sources": val_sources}
     return LocalCoralNetDataset(
         root=root,
         max_images=max_images,
@@ -108,7 +155,7 @@ def build_split(
         split=split,
         transform=transform,
         padding=padding,
-        **source_filter,
+        **split_kwargs,
     )
 
 
@@ -131,7 +178,13 @@ def main() -> None:
     ap.add_argument("--config-training", default="configs/training_config_dinov3_linear.yaml")
     ap.add_argument("--config-model", default="configs/model_config_dinov3_base.yaml")
     ap.add_argument("--config-logger", default="configs/logger_config.yaml")
-    ap.add_argument("--val-sources", type=int, nargs="+", default=[5086])
+    ap.add_argument("--val-mode", choices=["source", "images"], default="source")
+    ap.add_argument(
+        "--val-sources", type=int, nargs="+", default=[5086], help="--val-mode source only"
+    )
+    ap.add_argument(
+        "--val-fraction", type=float, default=0.15, help="--val-mode images: per-source share"
+    )
     ap.add_argument("--max-train-images", type=int, default=None)
     ap.add_argument("--max-val-images", type=int, default=None)
     ap.add_argument("--epochs", type=int, default=2)
@@ -177,7 +230,9 @@ def main() -> None:
             split,
             transform,
             cfg.training.padding,
+            args.val_mode,
             args.val_sources,
+            args.val_fraction,
             max_images,
             args.seed,
         )
@@ -185,12 +240,18 @@ def main() -> None:
     }
     for (_, split), ds in dataset_dict.items():
         logging.info(
-            "%s: %d images, %d annotations, %d source labels",
+            "%s: %d images from %d sources, %d annotations, %d source labels",
             split,
             len(ds),
+            ds.df_images["source_id"].nunique(),
             len(ds._ann_label_id),
             ds.num_source_classes - 1,
         )
+    overlap = _key_index(dataset_dict[("coralnet", "train")].df_images).intersection(
+        _key_index(dataset_dict[("coralnet", "val")].df_images)
+    )
+    if len(overlap):
+        raise RuntimeError(f"{len(overlap)} images are in both train and val")
 
     hierarchy_cache = args.root / "benthic_hierarchy.json"
     hierarchy = json.loads(hierarchy_cache.read_text()) if hierarchy_cache.exists() else None
@@ -211,7 +272,15 @@ def main() -> None:
         "collate_fn": CoralNetDataset.collate_fn,
     }
     train_loader = DataLoader(dataset_dict[("coralnet", "train")], shuffle=True, **loader_kwargs)
-    val_loader = DataLoader(dataset_dict[("coralnet", "val")], shuffle=False, **loader_kwargs)
+    val_ds = dataset_dict[("coralnet", "val")]
+    n_val = args.val_iters * args.batch_size
+    if n_val < len(val_ds):
+        # Score the same seeded random images every epoch, not the first n in manifest order
+        # (which would cover only a few sources).
+        rng = np.random.default_rng(args.seed)
+        val_ds = Subset(val_ds, np.sort(rng.choice(len(val_ds), n_val, replace=False)).tolist())
+        logging.info("val: scoring a fixed sample of %d images per epoch", n_val)
+    val_loader = DataLoader(val_ds, shuffle=False, **loader_kwargs)
 
     meta_model = MetaModel(
         run_name=f"local-coralnet-{time.strftime('%Y%m%d_%H%M%S')}",
