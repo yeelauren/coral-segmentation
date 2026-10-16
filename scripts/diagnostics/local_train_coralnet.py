@@ -273,6 +273,16 @@ def main() -> None:
         compute_concepts=False,
     ).to(device)
     attach_registry(registry, dataset_dict.values())
+    source_to_target = registry.source_to_target.cpu().numpy()
+    # Point counts per target id (after mapping + roll-up), so per-class metrics can be read
+    # against how much data each class had.
+    points_per_class = {
+        split: np.bincount(
+            source_to_target[ds._ann_label_id + ds.global_offset],
+            minlength=registry.num_target_classes,
+        )
+        for (_, split), ds in dataset_dict.items()
+    }
 
     loader_kwargs = {
         "batch_size": cfg.training.batch_size,
@@ -327,6 +337,7 @@ def main() -> None:
     payload = {
         "args": vars(args),
         "target_id2label": {0: "background", **registry.target_id2label},
+        "points_per_class": points_per_class,
         "results": results,
     }
     out_file.write_text(json.dumps(payload, default=_to_json, indent=2))
