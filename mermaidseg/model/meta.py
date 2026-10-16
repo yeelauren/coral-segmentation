@@ -55,6 +55,24 @@ def _resolve_amp_dtype(dtype_config: Any | None) -> torch.dtype:
     )
 
 
+def _resolve_amp(device_type: str, enabled: bool, dtype: torch.dtype) -> tuple[bool, torch.dtype]:
+    """Return ``(use_amp, dtype)`` for autocast on ``device_type``.
+
+    Autocast runs on CUDA and MPS only. MPS always uses bf16 (no GradScaler, and faster
+    than fp16 on Apple silicon); CUDA falls back to fp32 when the GPU lacks bf16.
+    """
+    if not enabled or device_type not in {"cuda", "mps"}:
+        return False, dtype
+    if device_type == "mps":
+        if dtype != torch.bfloat16:
+            logger.info("MPS autocast: using bfloat16 instead of %s.", dtype)
+        return True, torch.bfloat16
+    if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
+        logger.warning("CUDA bf16 autocast is not supported on this GPU; disabling AMP.")
+        return False, dtype
+    return True, dtype
+
+
 class MetaModel:
     """Wrapper for training and inference of segmentation models.
 
@@ -185,11 +203,10 @@ class MetaModel:
         mixed_precision_dtype = training_kwargs.pop("mixed_precision_dtype", None)
         max_grad_norm = training_kwargs.pop("max_grad_norm", 1.0)
         self.max_grad_norm = float(max_grad_norm) if max_grad_norm is not None else None
-        self.amp_dtype = _resolve_amp_dtype(mixed_precision_dtype)
-        self.use_amp = bool(mixed_precision) and torch.cuda.is_available()
-        if self.use_amp and self.amp_dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
-            logger.warning("CUDA bf16 autocast is not supported on this GPU; disabling AMP.")
-            self.use_amp = False
+        self.amp_device_type = torch.device(device).type
+        self.use_amp, self.amp_dtype = _resolve_amp(
+            self.amp_device_type, bool(mixed_precision), _resolve_amp_dtype(mixed_precision_dtype)
+        )
         self.scaler = torch.amp.GradScaler(enabled=self.use_amp and self.amp_dtype == torch.float16)
         self.iterations_per_train_epoch = training_kwargs.get("iterations_per_train_epoch")
         self.iterations_per_val_epoch = training_kwargs.get("iterations_per_val_epoch")
@@ -308,6 +325,11 @@ class MetaModel:
         self.warmup_scheduler.step()
         self._warmup_iters_completed += 1
 
+    def _autocast(self) -> torch.autocast:
+        return torch.autocast(
+            device_type=self.amp_device_type, dtype=self.amp_dtype, enabled=self.use_amp
+        )
+
     def _optimizer_step(self, loss: torch.Tensor) -> bool:
         """Run backward + AMP optimizer step with optional gradient clipping.
 
@@ -387,7 +409,7 @@ class MetaModel:
         if target_dim is None:
             target_dim = (inputs.size(-2), inputs.size(-1))
 
-        with torch.autocast(device_type="cuda", dtype=self.amp_dtype, enabled=self.use_amp):
+        with self._autocast():
             segmentation_outputs = self.model(inputs)
 
         if self.training_mode == "concept-bottleneck":
@@ -439,7 +461,7 @@ class MetaModel:
         if target_dim is None:
             target_dim = (images.size(-2), images.size(-1))
 
-        with torch.autocast(device_type="cuda", dtype=self.amp_dtype, enabled=self.use_amp):
+        with self._autocast():
             segmentation_outputs = self.model(images)
 
         if self.training_mode == "concept-bottleneck":

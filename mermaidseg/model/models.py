@@ -736,12 +736,7 @@ class _ConceptBottleneckDPTDINOv3(_DPTDINOv3Base):
         concept_features = torch.nn.functional.interpolate(
             concept_features, size=x.shape[-2:], mode="bilinear", align_corners=False
         )
-        if concept_features.device.type == "cuda":
-            with torch.autocast(device_type="cuda", enabled=False):
-                logits, concept_outputs, concept_logits = self._forward_concept_tail(
-                    concept_features
-                )
-        else:
+        with torch.autocast(device_type=concept_features.device.type, enabled=False):
             logits, concept_outputs, concept_logits = self._forward_concept_tail(concept_features)
         return ConceptBottleneckOutput(
             loss=None,
