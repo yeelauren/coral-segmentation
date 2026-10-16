@@ -1,0 +1,252 @@
+#!/usr/bin/env python
+"""Train on the downloaded CoralNet subset through the real dataset/registry pipeline.
+
+Same path as ``scripts/train_baseline.py`` (``CoralNetDataset`` -> ``prepare_splits_for_registry``
+-> ``SourceLabelRegistry`` -> ``attach_registry`` -> ``train_model``), but images and annotations
+come from ``data/coralnet_local_subset`` instead of S3, so it needs no AWS credentials. The
+label mapping and benthic hierarchy come from the public MERMAID API (falling back to the
+committed snapshot / cached hierarchy when offline).
+
+Val is a whole-source holdout (default: source 5086, the one subset source in the configured
+val holdout), so val images come from sources the model never trains on.
+
+Smoke run (minutes on an Apple-silicon laptop)::
+
+    uv run python scripts/diagnostics/local_train_coralnet.py \\
+        --max-train-images 200 --max-val-images 50 --epochs 2 --iters-per-epoch 20
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import torch
+from PIL import Image
+from torch.utils.data import DataLoader
+
+from mermaidseg.dataset_reconciliation import (
+    SourceLabelRegistry,
+    attach_registry,
+    prepare_splits_for_registry,
+)
+from mermaidseg.datasets.coralnet.coralnet_dataset import CoralNetDataset
+from mermaidseg.io import setup_config
+from mermaidseg.model.eval import Evaluator
+from mermaidseg.model.meta import MetaModel
+from mermaidseg.model.train import train_model
+
+DEFAULT_ROOT = Path("/Users/lauren/projects/mermaid-segmentation/data/coralnet_local_subset")
+
+
+class LocalCoralNetDataset(CoralNetDataset):
+    """``CoralNetDataset`` reading the local subset manifest and
+    ``images/s<source>/<id>.jpg``.
+
+    ``max_images`` keeps a seeded random sample of whole images (all their points),
+    drawn after the source whitelist/blacklist is applied.
+    """
+
+    def __init__(
+        self, root: Path, max_images: int | None = None, seed: int = 0, **kwargs: Any
+    ) -> None:
+        self.root = Path(root)
+        self.max_images = max_images
+        self.seed = seed
+        super().__init__(annotations_path=str(self.root / "subset_manifest.parquet"), **kwargs)
+
+    def _annotations_uri(self) -> str:
+        return self.annotations_path
+
+    def load_annotations(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        df_annotations, df_images = super().load_annotations()
+        keep_sources = self.whitelist_sources or None
+        drop_sources = self.blacklist_sources or []
+        candidates = df_images[
+            (df_images["source_id"].isin(keep_sources) if keep_sources else True)
+            & ~df_images["source_id"].isin(drop_sources)
+        ]
+        if self.max_images is None or len(candidates) <= self.max_images:
+            return df_annotations, df_images
+        keep = candidates.sample(n=self.max_images, random_state=self.seed)
+        sampled = pd.MultiIndex.from_frame(df_annotations[["source_id", "image_id"]]).isin(
+            pd.MultiIndex.from_frame(keep[["source_id", "image_id"]])
+        )
+        # Keep filtered-out sources too: CoralNetDataset applies the source filters next and
+        # warns about blacklisted ids it can't find.
+        filtered_out = ~df_annotations["source_id"].isin(candidates["source_id"].unique())
+        df_annotations = df_annotations[sampled | filtered_out].reset_index(drop=True)
+        return df_annotations, self._derive_df_images_from_annotations(df_annotations)
+
+    def read_image(self, image_id: str, source_id: str, **row_kwargs: Any) -> np.ndarray:
+        path = self.root / "images" / f"s{source_id}" / f"{image_id}.jpg"
+        return np.array(Image.open(path).convert("RGB"))
+
+
+def build_split(
+    root: Path,
+    split: str,
+    transform: Any,
+    padding: int,
+    val_sources: list[int],
+    max_images: int | None,
+    seed: int,
+) -> LocalCoralNetDataset:
+    source_filter = (
+        {"whitelist_sources": val_sources} if split == "val" else {"blacklist_sources": val_sources}
+    )
+    return LocalCoralNetDataset(
+        root=root,
+        max_images=max_images,
+        seed=seed,
+        split=split,
+        transform=transform,
+        padding=padding,
+        **source_filter,
+    )
+
+
+def _device(name: str) -> torch.device:
+    if name != "auto":
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    ap.add_argument("--config-data", default="configs/data_config_coralnet_mermaid.yaml")
+    ap.add_argument("--config-training", default="configs/training_config_dinov3_linear.yaml")
+    ap.add_argument("--config-model", default="configs/model_config_dinov3_base.yaml")
+    ap.add_argument("--config-logger", default="configs/logger_config.yaml")
+    ap.add_argument("--val-sources", type=int, nargs="+", default=[5086])
+    ap.add_argument("--max-train-images", type=int, default=None)
+    ap.add_argument("--max-val-images", type=int, default=None)
+    ap.add_argument("--epochs", type=int, default=2)
+    ap.add_argument("--iters-per-epoch", type=int, default=20)
+    ap.add_argument("--val-iters", type=int, default=10)
+    ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--num-workers", type=int, default=0)
+    ap.add_argument("--device", default="auto", help="auto, mps, cuda or cpu")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--out", type=Path, default=Path("local_runs"))
+    args = ap.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    for noisy in ("httpx", "urllib3", "botocore", "PIL"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    torch.manual_seed(args.seed)
+    device = _device(args.device)
+    logging.info("Device: %s", device)
+
+    cfg = setup_config(
+        {
+            "data": args.config_data,
+            "training": args.config_training,
+            "model": args.config_model,
+            "logger": args.config_logger,
+        }
+    )
+    cfg.training.epochs = args.epochs
+    cfg.training.batch_size = args.batch_size
+    cfg.training.iterations_per_train_epoch = args.iters_per_epoch
+    cfg.training.iterations_per_val_epoch = args.val_iters
+    if "scheduler" in cfg.training and "total_iters" in cfg.training.scheduler:
+        cfg.training.scheduler.total_iters = args.epochs
+
+    splits = {
+        "train": (cfg.data["coralnet"]["train"]["transform"], args.max_train_images),
+        "val": (cfg.data["coralnet"]["val"]["transform"], args.max_val_images),
+    }
+    dataset_dict = {
+        ("coralnet", split): build_split(
+            args.root,
+            split,
+            transform,
+            cfg.training.padding,
+            args.val_sources,
+            max_images,
+            args.seed,
+        )
+        for split, (transform, max_images) in splits.items()
+    }
+    for (_, split), ds in dataset_dict.items():
+        logging.info(
+            "%s: %d images, %d annotations, %d source labels",
+            split,
+            len(ds),
+            len(ds._ann_label_id),
+            ds.num_source_classes - 1,
+        )
+
+    hierarchy_cache = args.root / "benthic_hierarchy.json"
+    hierarchy = json.loads(hierarchy_cache.read_text()) if hierarchy_cache.exists() else None
+    _, registry_datasets = prepare_splits_for_registry(dataset_dict)
+    registry = SourceLabelRegistry(
+        registry_datasets,
+        target_label_subset=cfg.training.class_subset,
+        label_roll_up=cfg.training.get("label_roll_up", False),
+        benthic_hierarchy=hierarchy,
+        compute_concepts=False,
+    ).to(device)
+    attach_registry(registry, dataset_dict.values())
+
+    loader_kwargs = {
+        "batch_size": cfg.training.batch_size,
+        "num_workers": args.num_workers,
+        "drop_last": True,
+        "collate_fn": CoralNetDataset.collate_fn,
+    }
+    train_loader = DataLoader(dataset_dict[("coralnet", "train")], shuffle=True, **loader_kwargs)
+    val_loader = DataLoader(dataset_dict[("coralnet", "val")], shuffle=False, **loader_kwargs)
+
+    meta_model = MetaModel(
+        run_name=f"local-coralnet-{time.strftime('%Y%m%d_%H%M%S')}",
+        num_classes=registry.num_target_classes,
+        num_concepts=None,
+        device=device,
+        model_kwargs=cfg.model.copy(),
+        training_kwargs=cfg.training.copy(),
+        source_to_target_lookup=registry.source_to_target,
+        source_to_concepts_lookup=None,
+        concept_matrix=None,
+        conceptid2labelid=None,
+        concept_value2id=None,
+    )
+    evaluator = Evaluator(
+        num_classes=registry.num_target_classes,
+        device=device,
+        calculate_concept_metrics=False,
+        concept_value2id=None,
+    )
+
+    start = time.time()
+    results = train_model(
+        meta_model=meta_model,
+        evaluator=evaluator,
+        train_loader=train_loader,
+        val_loader=val_loader,
+        logger=None,
+    )
+    logging.info("Training finished in %.1f min", (time.time() - start) / 60)
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    out_file = args.out / f"{meta_model.run_name}.json"
+    out_file.write_text(json.dumps({"args": vars(args), "results": results}, default=str, indent=2))
+    logging.info("Wrote %s", out_file)
+
+
+if __name__ == "__main__":
+    main()
