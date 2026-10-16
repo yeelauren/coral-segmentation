@@ -229,6 +229,12 @@ def main() -> None:
         action="store_true",
         help="drop the loss's weight_path (e.g. pure focal loss)",
     )
+    ap.add_argument(
+        "--mixed-precision",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="override the config's autocast setting (bf16 on MPS); default: keep the config's",
+    )
     ap.add_argument("--out", type=Path, default=Path("data/local_runs"))
     args = ap.parse_args()
 
@@ -251,6 +257,8 @@ def main() -> None:
     cfg.training.batch_size = args.batch_size
     cfg.training.iterations_per_train_epoch = args.iters_per_epoch
     cfg.training.iterations_per_val_epoch = args.val_iters
+    if args.mixed_precision is not None:
+        cfg.training.mixed_precision = args.mixed_precision
     if "scheduler" in cfg.training and "total_iters" in cfg.training.scheduler:
         cfg.training.scheduler.total_iters = args.epochs
 
