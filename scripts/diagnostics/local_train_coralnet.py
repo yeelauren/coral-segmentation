@@ -141,6 +141,7 @@ def main() -> None:
     ap.add_argument("--num-workers", type=int, default=0)
     ap.add_argument("--device", default="auto", help="auto, mps, cuda or cpu")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--per-class", action="store_true", help="also log per-class IoU and F1")
     ap.add_argument("--out", type=Path, default=Path("local_runs"))
     args = ap.parse_args()
 
@@ -230,6 +231,7 @@ def main() -> None:
         device=device,
         calculate_concept_metrics=False,
         concept_value2id=None,
+        per_class_metrics=args.per_class,
     )
 
     start = time.time()
