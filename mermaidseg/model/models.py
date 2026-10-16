@@ -84,7 +84,9 @@ class LinearClassifier(torch.nn.Module):
             torch.Tensor: Per-pixel logits with shape (B, num_labels, token_height, token_width).
         """
         embeddings = embeddings.reshape(-1, self.height, self.width, self.in_channels)
-        embeddings = embeddings.permute(0, 3, 1, 2)
+        # Callers pass a strided slice (prefix tokens dropped), which MPS conv2d rejects or
+        # miscomputes (pytorch#169342).
+        embeddings = embeddings.permute(0, 3, 1, 2).contiguous()
 
         return self.classifier(embeddings)
 
@@ -125,7 +127,7 @@ class ConceptHead(torch.nn.Module):
             torch.Tensor: Per-pixel concept logits with shape (B, num_concepts, token_height, token_width).
         """
         embeddings = embeddings.reshape(-1, self.height, self.width, self.in_channels)
-        embeddings = embeddings.permute(0, 3, 1, 2)
+        embeddings = embeddings.permute(0, 3, 1, 2).contiguous()  # see LinearClassifier.forward
 
         return self.concept_classifier(embeddings)
 
