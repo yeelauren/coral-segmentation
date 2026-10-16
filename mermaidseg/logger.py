@@ -241,6 +241,22 @@ def _find_run_by_resume_key(experiment_name: str, resume_key: str) -> str | None
     return runs[0].info.run_id if runs else None
 
 
+def _device_tags(device: str | torch.device) -> dict[str, str]:
+    """MLflow tags naming the training hardware.
+
+    Runs from SageMaker and the academic cluster share one tracking server, so the GPU
+    is otherwise unknown when comparing throughput. Tags (unlike params) can change when
+    a spot job resumes on a different GPU.
+    """
+    device = torch.device(device)
+    tags = {"device_type": device.type}
+    if device.type == "cuda":
+        props = torch.cuda.get_device_properties(device)
+        tags["gpu_name"] = props.name
+        tags["gpu_total_memory_mb"] = str(round(props.total_memory / 1e6))
+    return tags
+
+
 class Logger:
     """MLflow-focused logger for experiment tracking during training and evaluation."""
 
@@ -407,6 +423,7 @@ class Logger:
                         tags = {
                             "model_type": meta_model.__class__.__name__,
                             "framework": "pytorch",
+                            **_device_tags(meta_model.device),
                         }
                         mlflow.set_tags(tags)
                         # Log concept metadata

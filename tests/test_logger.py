@@ -16,6 +16,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from mermaidseg.logger import (
     LOCAL_DEFAULT_URI,
     Logger,
+    _device_tags,
     get_mlflow_tracking_uri,
     mlflow_connect,
 )
@@ -857,6 +858,30 @@ class TestLogDataloaderParams:
         )
         lgr.log_dataloader_params(self._make_loader())
         assert lgr.mlflow_run_id is None
+
+
+# ===================================================================
+# _device_tags
+# ===================================================================
+class TestDeviceTags:
+    """Training hardware is tagged on the run, so cross-host runs are comparable."""
+
+    def test_cpu_tags_device_type_only(self):
+        assert _device_tags("cpu") == {"device_type": "cpu"}
+
+    def test_cuda_tags_gpu_name_and_memory(self, monkeypatch):
+        props = MagicMock(total_memory=23_836_033_024)
+        props.name = "NVIDIA A10G"
+        monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _d: props)
+        assert _device_tags("cuda") == {
+            "device_type": "cuda",
+            "gpu_name": "NVIDIA A10G",
+            "gpu_total_memory_mb": "23836",
+        }
+
+    def test_logger_init_sets_device_tags(self, tmp_mlflow_uri, make_config, fake_meta_model):
+        lgr = Logger(config=make_config(), meta_model=fake_meta_model)
+        assert mlflow.get_run(lgr.mlflow_run_id).data.tags["device_type"] == "cpu"
 
 
 # ===================================================================
