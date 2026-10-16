@@ -43,6 +43,7 @@ from mermaidseg.dataset_reconciliation import (
 from mermaidseg.datasets.coralnet.coralnet_dataset import CoralNetDataset
 from mermaidseg.io import setup_config
 from mermaidseg.model.eval import Evaluator
+from mermaidseg.model.hierarchy_loss import build_distance_matrix, build_level_remaps
 from mermaidseg.model.meta import MetaModel
 from mermaidseg.model.train import train_model
 
@@ -159,6 +160,25 @@ def build_split(
     )
 
 
+def weights_by_name(weight_path: str, id2label: dict[int, str]) -> list[float]:
+    """Return a class-weight artifact's weights re-indexed to ``id2label`` by class
+    name.
+
+    The artifact's ``weights`` list is positional for the registry it was built from
+    (the full SageMaker data). The local registry has fewer classes, so align by name
+    (case-insensitive) and refuse silently shifted weights.
+    """
+    artifact = json.loads(Path(weight_path).read_text())
+    by_name = {
+        str(label).lower(): float(w)
+        for label, w in zip(artifact["labels"], artifact["weights"], strict=True)
+    }
+    missing = [name for i, name in id2label.items() if i and name.lower() not in by_name]
+    if missing:
+        raise ValueError(f"{weight_path} has no weight for target classes {missing}")
+    return [by_name["ignore"] if i == 0 else by_name[id2label[i].lower()] for i in sorted(id2label)]
+
+
 def _to_json(value: Any) -> Any:
     """Serialize numpy/torch values (per-class metric arrays) as plain lists."""
     if isinstance(value, (np.ndarray, torch.Tensor)):
@@ -204,6 +224,11 @@ def main() -> None:
     ap.add_argument("--device", default="auto", help="auto, mps, cuda or cpu")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--per-class", action="store_true", help="also log per-class IoU and F1")
+    ap.add_argument(
+        "--no-class-weights",
+        action="store_true",
+        help="drop the loss's weight_path (e.g. pure focal loss)",
+    )
     ap.add_argument("--out", type=Path, default=Path("data/local_runs"))
     args = ap.parse_args()
 
@@ -301,6 +326,34 @@ def main() -> None:
         logging.info("val: scoring a fixed sample of %d images per epoch", n_val)
     val_loader = DataLoader(val_ds, shuffle=False, **loader_kwargs)
 
+    id2label = {0: "ignore", **registry.target_id2label}
+    loss_cfg = cfg.training.loss
+    if args.no_class_weights:
+        loss_cfg.pop("weight_path", None)
+    if loss_cfg.get("weight_path"):
+        loss_cfg["weight"] = weights_by_name(loss_cfg.pop("weight_path"), id2label)
+        logging.info(
+            "Class weights aligned by name: %d classes, range %.2f-%.2f",
+            len(loss_cfg["weight"]),
+            min(loss_cfg["weight"][1:]),
+            max(loss_cfg["weight"][1:]),
+        )
+    hierarchy_kwargs = {
+        "distance_matrix": build_distance_matrix(
+            id2label,
+            registry.benthic_hierarchy,
+            ignore_index=0,
+            num_classes=registry.num_target_classes,
+        ),
+        "level_remaps": build_level_remaps(
+            id2label,
+            registry.benthic_hierarchy,
+            loss_cfg.get("level_names"),
+            ignore_index=0,
+            num_classes=registry.num_target_classes,
+        ),
+    }
+
     meta_model = MetaModel(
         run_name=f"local-coralnet-{time.strftime('%Y%m%d_%H%M%S')}",
         num_classes=registry.num_target_classes,
@@ -313,13 +366,19 @@ def main() -> None:
         concept_matrix=None,
         conceptid2labelid=None,
         concept_value2id=None,
+        id2label=id2label,
+        benthic_hierarchy=registry.benthic_hierarchy,
     )
+    # Hierarchy metrics for every loss (not only taxonomical ones), so CE and focal runs can be
+    # compared on tree distance too.
     evaluator = Evaluator(
         num_classes=registry.num_target_classes,
         device=device,
         calculate_concept_metrics=False,
         concept_value2id=None,
         per_class_metrics=args.per_class,
+        hierarchy_metrics=True,
+        **hierarchy_kwargs,
     )
 
     start = time.time()
