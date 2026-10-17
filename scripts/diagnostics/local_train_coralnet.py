@@ -310,18 +310,28 @@ def confusion_matrix(
     return cm.reshape(num_classes, num_classes).numpy(), images_per_class
 
 
+def scored_points_per_class(
+    ds: CoralNetDataset, indices: list[int], source_to_target: np.ndarray, num_classes: int
+) -> np.ndarray:
+    """Annotation points per target class in the scored images.
+
+    Counts real points: pixel counts can't stand in for them, because the val transform
+    resizes the padded point squares (2048 px images shrink 4x to 512).
+    """
+    label_ids = [ds._ann_label_id[ds._ann_offsets[i] : ds._ann_offsets[i + 1]] for i in indices]
+    return np.bincount(
+        source_to_target[np.concatenate(label_ids) + ds.global_offset], minlength=num_classes
+    )
+
+
 def summarize_confusion(
     cm: np.ndarray,
     images_per_class: np.ndarray,
     id2label: dict[int, str],
-    pixels_per_point: int,
+    points_per_class: np.ndarray,
     top_k: int = 3,
 ) -> dict[str, Any]:
-    """Per-class scored support, IoU and top confusers from a pixel confusion matrix.
-
-    ``scored_points`` is approximate: pixels / ``pixels_per_point``, and padded point
-    squares can overlap or clip at image edges.
-    """
+    """Per-class scored support, IoU and top confusers from a pixel confusion matrix."""
     tp = np.diag(cm).astype(float)
     support = cm.sum(axis=1)
     predicted = cm.sum(axis=0)
@@ -341,7 +351,7 @@ def summarize_confusion(
         per_class[name] = {
             "iou": round(float(iou[i]), 4),
             "scored_pixels": int(support[i]),
-            "scored_points": round(int(support[i]) / pixels_per_point),
+            "scored_points": int(points_per_class[i]),
             "scored_images": int(images_per_class[i]),
             "top_confusers": confusers,
         }
@@ -580,7 +590,14 @@ def main() -> None:
     # Final pass over the same val images: confusion matrix and scored support. With AMP on,
     # repeat it in fp32 on the same weights, a paired test of eval-time precision.
     target_names = {0: "background", **registry.target_id2label}
-    pixels_per_point = (2 * cfg.training.padding + 1) ** 2
+    base_val = dataset_dict[("coralnet", "val")]
+    val_indices = val_ds.indices if isinstance(val_ds, Subset) else range(len(val_ds))
+    scored_points = scored_points_per_class(
+        base_val,
+        list(val_indices)[: len(val_loader) * args.batch_size],  # drop_last may skip a tail
+        source_to_target,
+        registry.num_target_classes,
+    )
     final_eval = {}
     for name, use_amp in [("autocast", meta_model.use_amp), ("fp32", False)]:
         if name == "fp32" and not meta_model.use_amp:
@@ -588,7 +605,7 @@ def main() -> None:
         amp_setting, meta_model.use_amp = meta_model.use_amp, use_amp
         cm, images_per_class = confusion_matrix(meta_model, val_loader, registry.num_target_classes)
         meta_model.use_amp = amp_setting
-        final_eval[name] = summarize_confusion(cm, images_per_class, target_names, pixels_per_point)
+        final_eval[name] = summarize_confusion(cm, images_per_class, target_names, scored_points)
         logging.info(
             "Final eval (%s): mIoU over present classes %.4f",
             name,

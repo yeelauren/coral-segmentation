@@ -29,7 +29,10 @@ def test_summarize_confusion_support_iou_and_confusers():
         ]
     )
     out = runner.summarize_confusion(
-        cm, np.array([0, 2, 1, 0]), {0: "bg", 1: "sand", 2: "turf", 3: "rock"}, pixels_per_point=2
+        cm,
+        np.array([0, 2, 1, 0]),
+        {0: "bg", 1: "sand", 2: "turf", 3: "rock"},
+        np.array([0, 5, 4, 0]),
     )
     sand = out["per_class"]["sand"]
     assert sand["iou"] == round(6 / (10 + 8 - 6), 4)
@@ -41,6 +44,17 @@ def test_summarize_confusion_support_iou_and_confusers():
     assert "rock" not in out["per_class"] and "bg" not in out["per_class"]
     assert out["miou_present"] == round((6 / 12 + 8 / 13) / 2, 4)
     assert out["pixel_accuracy"] == round(14 / 20, 4)
+
+
+def test_scored_points_per_class_counts_only_scored_images():
+    ds = types.SimpleNamespace(
+        _ann_label_id=np.array([0, 1, 1, 2, 2, 2]),
+        _ann_offsets=np.array([0, 2, 3, 6]),  # image 0: [0, 1], image 1: [1], image 2: [2, 2, 2]
+        global_offset=1,
+    )
+    source_to_target = np.array([0, 1, 2, 1])  # global source id -> target class
+    points = runner.scored_points_per_class(ds, [0, 2], source_to_target, num_classes=3)
+    assert points.tolist() == [0, 4, 1]
 
 
 def test_confusion_matrix_skips_ignore_and_counts_images():
