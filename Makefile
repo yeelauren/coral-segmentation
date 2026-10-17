@@ -82,11 +82,14 @@ CORALNET_LOCAL_ROOT ?= data/coralnet_local_subset
 LOCAL_RUNS_DIR      ?= data/local_runs
 LOCAL_CORALNET_ARGS ?= --val-mode images --per-class --epochs 5 --iters-per-epoch 100 --val-iters 50
 LOCAL_CORALNET_TAG  ?= custom
+# bf16 autocast on MPS: ~1.6x (frozen) / 1.27x (LoRA) faster with the same val mIoU (#208).
+# LOCAL_AMP=--no-mixed-precision for an fp32 run; LOCAL_AMP= to keep the training config's setting.
+LOCAL_AMP           ?= --mixed-precision
 
 local-coralnet:
 	mkdir -p $(LOCAL_RUNS_DIR)
 	HF_HUB_OFFLINE=1 uv run python scripts/diagnostics/local_train_coralnet.py \
-		--root $(CORALNET_LOCAL_ROOT) --out $(LOCAL_RUNS_DIR) $(LOCAL_CORALNET_ARGS) \
+		--root $(CORALNET_LOCAL_ROOT) --out $(LOCAL_RUNS_DIR) $(LOCAL_CORALNET_ARGS) $(LOCAL_AMP) \
 		2>&1 | tee $(LOCAL_RUNS_DIR)/$(LOCAL_CORALNET_TAG)-$$(date +%Y%m%d_%H%M%S).log
 
 # ~1 min: a few steps on a small image sample, to check the pipeline end to end.
