@@ -25,6 +25,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import random
+import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -198,6 +201,161 @@ def _device(name: str) -> torch.device:
     return torch.device("cpu")
 
 
+def git_provenance(repo_dir: Path) -> dict[str, Any]:
+    """Commit and dirty flag of the code that produced a run (``None`` outside git)."""
+
+    def git(*cmd: str) -> str | None:
+        result = subprocess.run(["git", *cmd], cwd=repo_dir, capture_output=True, text=True)
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    sha = git("rev-parse", "HEAD")
+    status = git("status", "--porcelain", "--untracked-files=no")
+    return {
+        "git_sha": sha,
+        "git_branch": git("rev-parse", "--abbrev-ref", "HEAD"),
+        "git_dirty": None if status is None else bool(status),
+    }
+
+
+def swap_used_mb() -> float | None:
+    """Swap in use on macOS, from ``sysctl vm.swapusage`` (``None`` elsewhere)."""
+    try:
+        out = subprocess.run(
+            ["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    match = re.search(r"used = ([\d.]+)M", out)
+    return float(match.group(1)) if match else None
+
+
+def system_stats(device: torch.device) -> dict[str, float]:
+    """Device memory and swap now, to tell slow epochs from memory pressure."""
+    stats: dict[str, float] = {}
+    if device.type == "mps":
+        stats["mps_allocated_mb"] = torch.mps.current_allocated_memory() / 1e6
+        stats["mps_driver_mb"] = torch.mps.driver_allocated_memory() / 1e6
+    swap = swap_used_mb()
+    if swap is not None:
+        stats["swap_used_mb"] = swap
+    return stats
+
+
+def trainable_state_dict(model: torch.nn.Module) -> dict[str, torch.Tensor]:
+    """Trained weights only (head, LoRA); the frozen backbone reloads from HF."""
+    trainable = {name for name, p in model.named_parameters() if p.requires_grad}
+    return {k: v.detach().cpu() for k, v in model.state_dict().items() if k in trainable}
+
+
+class EpochRecorder:
+    """Duck-typed ``train_model`` logger: per-epoch system stats and best-epoch weights.
+
+    ``train_model`` calls ``log`` with the epoch's timing dict and
+    ``save_model_checkpoint`` when the metric of interest improves.
+    """
+
+    log_epochs = 1
+    log_checkpoint = None
+
+    def __init__(self, device: torch.device, best_path: Path) -> None:
+        self.device = device
+        self.best_path = best_path
+        self.epochs: dict[int, dict[str, float]] = {}
+
+    def log(self, log_dict: dict[str, Any], step: int) -> None:
+        if "train/time_taken" not in log_dict:
+            return
+        loop_sec = sum(
+            log_dict.get(f"train/{k}_sec", 0.0) for k in ("data_loading", "forward", "backward")
+        )
+        samples = log_dict["train/samples_per_sec"] * log_dict["train/time_taken"]
+        self.epochs[step] = {
+            # Wall img/s (train/samples_per_sec) also counts validation and metric time.
+            "train_loop_samples_per_sec": samples / loop_sec if loop_sec else float("nan"),
+            **system_stats(self.device),
+        }
+
+    def save_model_checkpoint(
+        self, meta_model: MetaModel, epoch: int, _metrics: Any, is_best: bool = True
+    ) -> None:
+        if is_best:
+            self.best_path.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(
+                {"epoch": epoch, "state_dict": trainable_state_dict(meta_model.model)},
+                self.best_path,
+            )
+
+
+@torch.no_grad()
+def confusion_matrix(
+    meta_model: MetaModel, loader: DataLoader, num_classes: int, ignore_index: int = 0
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pixel confusion matrix (rows = target, cols = prediction) and images-per-class.
+
+    Uses ``meta_model``'s current autocast setting; ``ignore_index`` pixels are skipped.
+    """
+    meta_model.model.eval()
+    cm = torch.zeros(num_classes * num_classes, dtype=torch.long)
+    images_per_class = np.zeros(num_classes, dtype=np.int64)
+    for images, source_labels in loader:
+        targets = meta_model._to_target_labels(source_labels.long().to(meta_model.device))
+        logits, _ = meta_model.batch_predict(images, target_dim=targets.shape[-2:])
+        preds = logits.argmax(dim=1)
+        valid = targets != ignore_index
+        cm += torch.bincount(
+            (targets[valid] * num_classes + preds[valid]).cpu(), minlength=num_classes**2
+        )
+        for target in targets.cpu():
+            images_per_class[target[target != ignore_index].unique().numpy()] += 1
+    return cm.reshape(num_classes, num_classes).numpy(), images_per_class
+
+
+def summarize_confusion(
+    cm: np.ndarray,
+    images_per_class: np.ndarray,
+    id2label: dict[int, str],
+    pixels_per_point: int,
+    top_k: int = 3,
+) -> dict[str, Any]:
+    """Per-class scored support, IoU and top confusers from a pixel confusion matrix.
+
+    ``scored_points`` is approximate: pixels / ``pixels_per_point``, and padded point
+    squares can overlap or clip at image edges.
+    """
+    tp = np.diag(cm).astype(float)
+    support = cm.sum(axis=1)
+    predicted = cm.sum(axis=0)
+    union = support + predicted - tp
+    iou = np.divide(tp, union, out=np.zeros_like(tp), where=union > 0)
+    per_class = {}
+    for i, name in sorted(id2label.items()):
+        if i == 0 or support[i] == 0:
+            continue
+        row = cm[i].astype(float)
+        row[i] = 0
+        confusers = [
+            {"class": id2label.get(int(j), str(j)), "share": round(row[j] / support[i], 3)}
+            for j in np.argsort(-row)[:top_k]
+            if row[j] > 0
+        ]
+        per_class[name] = {
+            "iou": round(float(iou[i]), 4),
+            "scored_pixels": int(support[i]),
+            "scored_points": round(int(support[i]) / pixels_per_point),
+            "scored_images": int(images_per_class[i]),
+            "top_confusers": confusers,
+        }
+    present = [i for i in id2label if i and support[i] > 0]
+    return {
+        "miou_present": round(float(iou[present].mean()), 4) if present else float("nan"),
+        "pixel_accuracy": round(float(tp.sum() / support.sum()), 4)
+        if support.sum()
+        else float("nan"),
+        "per_class": per_class,
+        "confusion_matrix": cm.tolist(),
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -222,7 +380,16 @@ def main() -> None:
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--num-workers", type=int, default=0)
     ap.add_argument("--device", default="auto", help="auto, mps, cuda or cpu")
-    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--seed", type=int, default=0, help="train/val split and val sample (and training RNG)"
+    )
+    ap.add_argument(
+        "--train-seed",
+        type=int,
+        default=None,
+        help="training RNG only (init, shuffle, augmentation); default: --seed. Repeat runs "
+        "with different --train-seed keep the same split and val sample",
+    )
     ap.add_argument("--per-class", action="store_true", help="also log per-class IoU and F1")
     ap.add_argument(
         "--no-class-weights",
@@ -241,9 +408,13 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     for noisy in ("httpx", "urllib3", "botocore", "PIL"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
-    torch.manual_seed(args.seed)
+    train_seed = args.seed if args.train_seed is None else args.train_seed
+    torch.manual_seed(train_seed)
+    random.seed(train_seed)
+    np.random.seed(train_seed)
     device = _device(args.device)
-    logging.info("Device: %s", device)
+    provenance = git_provenance(Path(__file__).resolve().parent)
+    logging.info("Device: %s | train seed %d | %s", device, train_seed, provenance)
 
     cfg = setup_config(
         {
@@ -389,23 +560,51 @@ def main() -> None:
         **hierarchy_kwargs,
     )
 
+    args.out.mkdir(parents=True, exist_ok=True)
+    weights_stem = args.out / meta_model.run_name
+    recorder = EpochRecorder(device, best_path=weights_stem.with_suffix(".best.pt"))
     start = time.time()
     results = train_model(
         meta_model=meta_model,
         evaluator=evaluator,
         train_loader=train_loader,
         val_loader=val_loader,
-        logger=None,
+        logger=recorder,
     )
     logging.info("Training finished in %.1f min", (time.time() - start) / 60)
+    torch.save(
+        {"epoch": args.epochs - 1, "state_dict": trainable_state_dict(meta_model.model)},
+        weights_stem.with_suffix(".final.pt"),
+    )
 
-    args.out.mkdir(parents=True, exist_ok=True)
+    # Final pass over the same val images: confusion matrix and scored support. With AMP on,
+    # repeat it in fp32 on the same weights, a paired test of eval-time precision.
+    target_names = {0: "background", **registry.target_id2label}
+    pixels_per_point = (2 * cfg.training.padding + 1) ** 2
+    final_eval = {}
+    for name, use_amp in [("autocast", meta_model.use_amp), ("fp32", False)]:
+        if name == "fp32" and not meta_model.use_amp:
+            break
+        amp_setting, meta_model.use_amp = meta_model.use_amp, use_amp
+        cm, images_per_class = confusion_matrix(meta_model, val_loader, registry.num_target_classes)
+        meta_model.use_amp = amp_setting
+        final_eval[name] = summarize_confusion(cm, images_per_class, target_names, pixels_per_point)
+        logging.info(
+            "Final eval (%s): mIoU over present classes %.4f",
+            name,
+            final_eval[name]["miou_present"],
+        )
+
     out_file = args.out / f"{meta_model.run_name}.json"
     payload = {
         "args": vars(args),
-        "target_id2label": {0: "background", **registry.target_id2label},
+        "train_seed": train_seed,
+        "provenance": provenance,
+        "target_id2label": target_names,
         "points_per_class": points_per_class,
         "results": results,
+        "epoch_system_stats": recorder.epochs,
+        "final_eval": final_eval,
     }
     out_file.write_text(json.dumps(payload, default=_to_json, indent=2))
     logging.info("Wrote %s", out_file)
