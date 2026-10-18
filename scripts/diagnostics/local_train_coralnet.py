@@ -30,6 +30,7 @@ import re
 import subprocess
 import time
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -493,7 +494,7 @@ def group_report(
     return report
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -545,19 +546,30 @@ def main() -> None:
         help="with AMP on, repeat the final check in fp32 on the same weights",
     )
     ap.add_argument("--out", type=Path, default=Path("data/local_runs"))
-    args = ap.parse_args()
+    return ap
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    for noisy in ("httpx", "urllib3", "botocore", "PIL"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
-    train_seed = args.seed if args.train_seed is None else args.train_seed
-    torch.manual_seed(train_seed)
-    random.seed(train_seed)
-    np.random.seed(train_seed)
-    device = _device(args.device)
-    provenance = git_provenance(Path(__file__).resolve().parent)
-    logging.info("Device: %s | train seed %d | %s", device, train_seed, provenance)
 
+@dataclass
+class RunSetup:
+    """Everything a run needs before training or inference."""
+
+    cfg: Any
+    dataset_dict: dict[tuple[str, str], LocalCoralNetDataset]
+    registry: SourceLabelRegistry
+    meta_model: MetaModel
+    id2label: dict[int, str]
+    hierarchy_kwargs: dict[str, Any]
+    source_to_target: np.ndarray
+    points_per_class: dict[str, np.ndarray]
+
+
+def prepare_run(args: argparse.Namespace, device: torch.device) -> RunSetup:
+    """Build the config, train/val datasets, label registry and model for a run.
+
+    Shared by training (``main``) and offline rebuilds of a finished run, so both build
+    data and classes the same way. The registry spans train AND val: the class list
+    depends on both splits.
+    """
     cfg = setup_config(
         {
             "data": args.config_data,
@@ -630,23 +642,6 @@ def main() -> None:
         for (_, split), ds in dataset_dict.items()
     }
 
-    loader_kwargs = {
-        "batch_size": cfg.training.batch_size,
-        "num_workers": args.num_workers,
-        "drop_last": True,
-        "collate_fn": CoralNetDataset.collate_fn,
-    }
-    train_loader = DataLoader(dataset_dict[("coralnet", "train")], shuffle=True, **loader_kwargs)
-    val_ds = dataset_dict[("coralnet", "val")]
-    n_val = args.val_iters * args.batch_size
-    if n_val < len(val_ds):
-        # Score the same seeded random images every epoch, not the first n in manifest order
-        # (which would cover only a few sources).
-        rng = np.random.default_rng(args.seed)
-        val_ds = Subset(val_ds, np.sort(rng.choice(len(val_ds), n_val, replace=False)).tolist())
-        logging.info("val: scoring a fixed sample of %d images per epoch", n_val)
-    val_loader = DataLoader(val_ds, shuffle=False, **loader_kwargs)
-
     id2label = {0: "ignore", **registry.target_id2label}
     loss_cfg = cfg.training.loss
     if args.no_class_weights:
@@ -690,6 +685,59 @@ def main() -> None:
         id2label=id2label,
         benthic_hierarchy=registry.benthic_hierarchy,
     )
+    return RunSetup(
+        cfg=cfg,
+        dataset_dict=dataset_dict,
+        registry=registry,
+        meta_model=meta_model,
+        id2label=id2label,
+        hierarchy_kwargs=hierarchy_kwargs,
+        source_to_target=source_to_target,
+        points_per_class=points_per_class,
+    )
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    for noisy in ("httpx", "urllib3", "botocore", "PIL"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    train_seed = args.seed if args.train_seed is None else args.train_seed
+    torch.manual_seed(train_seed)
+    random.seed(train_seed)
+    np.random.seed(train_seed)
+    device = _device(args.device)
+    provenance = git_provenance(Path(__file__).resolve().parent)
+    logging.info("Device: %s | train seed %d | %s", device, train_seed, provenance)
+
+    setup = prepare_run(args, device)
+    cfg, dataset_dict, registry, meta_model = (
+        setup.cfg,
+        setup.dataset_dict,
+        setup.registry,
+        setup.meta_model,
+    )
+    source_to_target, points_per_class = setup.source_to_target, setup.points_per_class
+    hierarchy_kwargs = setup.hierarchy_kwargs
+
+    loader_kwargs = {
+        "batch_size": cfg.training.batch_size,
+        "num_workers": args.num_workers,
+        "drop_last": True,
+        "collate_fn": CoralNetDataset.collate_fn,
+    }
+    train_loader = DataLoader(dataset_dict[("coralnet", "train")], shuffle=True, **loader_kwargs)
+    val_ds = dataset_dict[("coralnet", "val")]
+    n_val = args.val_iters * args.batch_size
+    if n_val < len(val_ds):
+        # Score the same seeded random images every epoch, not the first n in manifest order
+        # (which would cover only a few sources).
+        rng = np.random.default_rng(args.seed)
+        val_ds = Subset(val_ds, np.sort(rng.choice(len(val_ds), n_val, replace=False)).tolist())
+        logging.info("val: scoring a fixed sample of %d images per epoch", n_val)
+    val_loader = DataLoader(val_ds, shuffle=False, **loader_kwargs)
+
     # Hierarchy metrics for every loss (not only taxonomical ones), so CE and focal runs can be
     # compared on tree distance too.
     evaluator = Evaluator(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import subprocess
+import sys
 import types
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from torch import nn
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/diagnostics/local_train_coralnet.py"
 spec = importlib.util.spec_from_file_location("local_train_coralnet", SCRIPT)
 runner = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = runner  # dataclasses resolve annotations via sys.modules
 spec.loader.exec_module(runner)
 
 
