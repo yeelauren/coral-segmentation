@@ -96,7 +96,7 @@ CATEGORY_COLORS: dict[str, tuple[int, int, int]] = {
     "hard coral": (213, 94, 0),  # vermillion
     "soft coral": (204, 121, 167),  # reddish purple
     "macroalgae": (0, 158, 115),  # bluish green
-    "turf algae": (181, 201, 0),  # yellow-green
+    "turf algae": (150, 130, 40),  # olive brown (distinct from CCA yellow)
     "crustose coralline algae": (240, 228, 66),  # yellow
     "cyanobacteria": (86, 180, 233),  # sky blue
     "seagrass": (17, 119, 51),  # dark green
