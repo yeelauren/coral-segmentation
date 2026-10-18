@@ -131,3 +131,67 @@ def test_swap_used_mb_parses_sysctl(monkeypatch, stdout, expected):
         runner.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=stdout)
     )
     assert runner.swap_used_mb() == expected
+
+
+TREE = {
+    "hard coral": None,
+    "acroporidae": "hard coral",
+    "montipora": "acroporidae",
+    "isopora": "acroporidae",
+    "oculinidae": "hard coral",
+    "orbicella": "oculinidae",
+    "orbicella faveolata": "orbicella",
+    "orbicella annularis": "orbicella",
+    "macroalgae": None,
+}
+NAMES = {
+    0: "background",
+    1: "Hard coral",
+    2: "Montipora",
+    3: "Isopora",
+    4: "Orbicella faveolata",
+    5: "Orbicella annularis",
+    6: "Macroalgae",
+}
+
+
+def test_class_root_paths_and_credit_levels():
+    paths = runner.class_root_paths(NAMES, TREE)
+    assert paths[4] == ["hard coral", "oculinidae", "orbicella", "orbicella faveolata"]
+    genus, family, category = (runner.credit_matrix(paths, 7, d) for d in (2, 1, 0))
+    assert genus[4, 5] and family[4, 5] and category[4, 5]  # same genus
+    assert not genus[3, 2] and family[3, 2] and category[3, 2]  # same family only
+    assert not genus[4, 1] and not family[4, 1] and category[4, 1]  # parent = category only
+    assert category[1, 2] and family[1, 2]  # any hard coral counts for "hard coral"
+    assert not category[4, 6]  # different category
+
+
+def test_summarize_confusion_reports_found_recall_and_credit():
+    cm = np.zeros((7, 7), dtype=int)
+    cm[4, 4], cm[4, 5], cm[4, 1], cm[4, 6] = 2, 3, 4, 1  # O. faveolata: 10 pixels
+    paths = runner.class_root_paths(NAMES, TREE)
+    credit = {lvl: runner.credit_matrix(paths, 7, d) for lvl, d in runner.CREDIT_LEVELS.items()}
+    out = runner.summarize_confusion(cm, np.zeros(7, int), NAMES, np.zeros(7, int), credit)
+    c = out["per_class"]["Orbicella faveolata"]
+    assert c["found"] and c["recall"] == 0.2
+    assert c["credit"] == {"category": 0.9, "family": 0.5, "genus": 0.5}
+
+
+def test_group_report_groups_by_points_with_intervals():
+    rng = np.random.default_rng(0)
+    per_image = np.zeros((40, 49), dtype=np.int32)
+    for img in per_image:
+        cm = img.reshape(7, 7)
+        cm[2, 2] = rng.integers(5, 10)  # Montipora: common, always right
+        cm[4, 5] = rng.integers(0, 3)  # O. faveolata: rare, never exactly right
+    points = np.array([0, 0, 500, 0, 30, 0, 0])
+    paths = runner.class_root_paths(NAMES, TREE)
+    credit = {lvl: runner.credit_matrix(paths, 7, d) for lvl, d in runner.CREDIT_LEVELS.items()}
+    report = runner.group_report(per_image, points, NAMES, paths, credit, n_boot=50)
+    assert report["common"]["classes"] == ["Montipora"] and report["common"]["found"] == 1
+    rare = report["rare"]
+    assert rare["classes"] == ["Orbicella faveolata"] and rare["found"] == 0
+    assert rare["mean_iou"] == 0 and rare["mean_credit_genus"] == 1.0
+    lo, hi = report["common"]["mean_iou_ci95"]
+    assert lo <= report["common"]["mean_iou"] <= hi
+    assert "rare/hard coral" in report and "very_rare" not in report

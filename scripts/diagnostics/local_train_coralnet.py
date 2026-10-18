@@ -46,7 +46,11 @@ from mermaidseg.dataset_reconciliation import (
 from mermaidseg.datasets.coralnet.coralnet_dataset import CoralNetDataset
 from mermaidseg.io import setup_config
 from mermaidseg.model.eval import Evaluator
-from mermaidseg.model.hierarchy_loss import build_distance_matrix, build_level_remaps
+from mermaidseg.model.hierarchy_loss import (
+    _label_paths,
+    build_distance_matrix,
+    build_level_remaps,
+)
 from mermaidseg.model.meta import MetaModel
 from mermaidseg.model.train import train_model
 
@@ -287,27 +291,41 @@ class EpochRecorder:
 
 
 @torch.no_grad()
-def confusion_matrix(
+def per_image_confusion(
     meta_model: MetaModel, loader: DataLoader, num_classes: int, ignore_index: int = 0
-) -> tuple[np.ndarray, np.ndarray]:
-    """Pixel confusion matrix (rows = target, cols = prediction) and images-per-class.
+) -> np.ndarray:
+    """One flattened pixel confusion matrix per image, shape ``(n_images, C * C)``.
 
-    Uses ``meta_model``'s current autocast setting; ``ignore_index`` pixels are skipped.
+    Rows = target, cols = prediction; ``ignore_index`` pixels are skipped. Uses
+    ``meta_model``'s current autocast setting. Per-image rows allow bootstrap intervals.
     """
     meta_model.model.eval()
-    cm = torch.zeros(num_classes * num_classes, dtype=torch.long)
-    images_per_class = np.zeros(num_classes, dtype=np.int64)
+    rows = []
     for images, source_labels in loader:
         targets = meta_model._to_target_labels(source_labels.long().to(meta_model.device))
         logits, _ = meta_model.batch_predict(images, target_dim=targets.shape[-2:])
         preds = logits.argmax(dim=1)
-        valid = targets != ignore_index
-        cm += torch.bincount(
-            (targets[valid] * num_classes + preds[valid]).cpu(), minlength=num_classes**2
-        )
-        for target in targets.cpu():
-            images_per_class[target[target != ignore_index].unique().numpy()] += 1
-    return cm.reshape(num_classes, num_classes).numpy(), images_per_class
+        for target, pred in zip(targets, preds, strict=True):
+            valid = target != ignore_index
+            rows.append(
+                torch.bincount(
+                    (target[valid] * num_classes + pred[valid]).cpu(), minlength=num_classes**2
+                ).to(torch.int32)
+            )
+    return torch.stack(rows).numpy()
+
+
+def confusion_matrix(
+    meta_model: MetaModel, loader: DataLoader, num_classes: int, ignore_index: int = 0
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pixel confusion matrix (rows = target, cols = prediction) and images-per-class."""
+    per_image = per_image_confusion(meta_model, loader, num_classes, ignore_index)
+    return _collapse(per_image, num_classes)
+
+
+def _collapse(per_image: np.ndarray, num_classes: int) -> tuple[np.ndarray, np.ndarray]:
+    cms = per_image.reshape(-1, num_classes, num_classes)
+    return cms.sum(axis=0).astype(np.int64), (cms.sum(axis=2) > 0).sum(axis=0)
 
 
 def scored_points_per_class(
@@ -324,14 +342,42 @@ def scored_points_per_class(
     )
 
 
+CREDIT_LEVELS = {"category": 0, "family": 1, "genus": 2}
+
+
+def class_root_paths(
+    id2label: dict[int, str], hierarchy: dict[str, str | None]
+) -> dict[int, list[str]]:
+    """Root-to-leaf ancestor path per class in the training tree (lower-case names)."""
+    return {i: path[::-1] for i, path in _label_paths(id2label, hierarchy).items()}
+
+
+def credit_matrix(paths: dict[int, list[str]], num_classes: int, level: int) -> np.ndarray:
+    """``M[i, j]``: predicting ``j`` for true ``i`` shares ``i``'s ancestor at tree depth ``level``.
+
+    Depth 0 = root category, 1 = family-level, 2 = genus-level. A class shallower than
+    ``level`` is compared at its own depth (any hard coral counts for "hard coral"); a
+    prediction shallower than that depth earns no credit (predicting "hard coral" for a
+    species is category credit only). Genera attached straight to a category (e.g.
+    Pachyseris) are their own family-level node.
+    """
+    m = np.zeros((num_classes, num_classes), dtype=bool)
+    for i, pi in paths.items():
+        depth = min(level, len(pi) - 1)
+        for j, pj in paths.items():
+            m[i, j] = len(pj) > depth and pj[depth] == pi[depth]
+    return m
+
+
 def summarize_confusion(
     cm: np.ndarray,
     images_per_class: np.ndarray,
     id2label: dict[int, str],
     points_per_class: np.ndarray,
+    credit: dict[str, np.ndarray] | None = None,
     top_k: int = 3,
 ) -> dict[str, Any]:
-    """Per-class scored support, IoU and top confusers from a pixel confusion matrix."""
+    """Per-class support, IoU, found/recall, partial credit and top confusers."""
     tp = np.diag(cm).astype(float)
     support = cm.sum(axis=1)
     predicted = cm.sum(axis=0)
@@ -350,11 +396,17 @@ def summarize_confusion(
         ]
         per_class[name] = {
             "iou": round(float(iou[i]), 4),
+            "found": bool(tp[i] > 0),
+            "recall": round(float(tp[i] / support[i]), 4),
             "scored_pixels": int(support[i]),
             "scored_points": int(points_per_class[i]),
             "scored_images": int(images_per_class[i]),
             "top_confusers": confusers,
         }
+        if credit:
+            per_class[name]["credit"] = {
+                lvl: round(float(cm[i][m[i]].sum() / support[i]), 4) for lvl, m in credit.items()
+            }
     present = [i for i in id2label if i and support[i] > 0]
     return {
         "miou_present": round(float(iou[present].mean()), 4) if present else float("nan"),
@@ -364,6 +416,78 @@ def summarize_confusion(
         "per_class": per_class,
         "confusion_matrix": cm.tolist(),
     }
+
+
+SUPPORT_GROUPS = {"common": (100, None), "rare": (20, 100), "very_rare": (1, 20)}
+
+
+def _group_stats(cms: np.ndarray, ids: list[int], credit: dict[str, np.ndarray]) -> dict:
+    """Group means over ``ids`` for a batch of confusion matrices ``cms`` (B, C, C)."""
+    tp = cms[:, ids, ids].astype(float)
+    support = cms[:, ids, :].sum(axis=2).astype(float)
+    predicted = cms[:, :, ids].sum(axis=1).astype(float)
+    union = support + predicted - tp
+    has = support > 0
+    with np.errstate(invalid="ignore", divide="ignore"):
+        iou = np.where(has, tp / np.where(union > 0, union, 1), np.nan)
+        stats = {
+            "mean_iou": np.nanmean(iou, axis=1),
+            "found": ((tp > 0) & has).sum(axis=1).astype(float),
+        }
+        for lvl, m in credit.items():
+            hit = np.einsum("bij,ij->bi", cms[:, ids, :], m[ids].astype(cms.dtype))
+            stats[f"mean_credit_{lvl}"] = np.nanmean(
+                np.where(has, hit / np.where(has, support, 1), np.nan), axis=1
+            )
+    return stats
+
+
+def group_report(
+    per_image: np.ndarray,
+    points_per_class: np.ndarray,
+    id2label: dict[int, str],
+    paths: dict[int, list[str]],
+    credit: dict[str, np.ndarray],
+    n_boot: int = 200,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Common / rare / very-rare (by scored points) and rare-by-category summaries.
+
+    Each group reports its class count, how many classes were found (any correct pixel),
+    mean IoU, mean partial credit per level, and 95% bootstrap intervals from resampling
+    images (class membership fixed; classes absent from a resample are skipped).
+    """
+    num_classes = len(id2label)
+    full = per_image.sum(axis=0).reshape(1, num_classes, num_classes).astype(np.int64)
+    present = [i for i in id2label if i and full[0, i].sum() > 0]
+    groups = {}
+    for name, (lo, hi) in SUPPORT_GROUPS.items():
+        groups[name] = [
+            i
+            for i in present
+            if points_per_class[i] >= lo and (hi is None or points_per_class[i] < hi)
+        ]
+    rare = groups["rare"] + groups["very_rare"]
+    for cat in sorted({paths[i][0] for i in rare if i in paths}):
+        groups[f"rare/{cat}"] = [i for i in rare if paths.get(i, [None])[0] == cat]
+    rng = np.random.default_rng(seed)
+    weights = rng.multinomial(
+        len(per_image), np.full(len(per_image), 1 / len(per_image)), size=n_boot
+    )
+    boot = (weights @ per_image.astype(np.float64)).reshape(n_boot, num_classes, num_classes)
+    report = {}
+    for name, ids in groups.items():
+        if not ids:
+            continue
+        point, dist = _group_stats(full, ids, credit), _group_stats(boot, ids, credit)
+        entry = {"n_classes": len(ids), "classes": [id2label[i] for i in ids]}
+        for key, value in point.items():
+            entry[key] = round(float(value[0]), 4)
+            entry[f"{key}_ci95"] = [
+                round(float(np.nanpercentile(dist[key], q)), 4) for q in (2.5, 97.5)
+            ]
+        report[name] = entry
+    return report
 
 
 def main() -> None:
@@ -411,6 +535,11 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="override the config's autocast setting (bf16 on MPS); default: keep the config's",
+    )
+    ap.add_argument(
+        "--paired-fp32-eval",
+        action="store_true",
+        help="with AMP on, repeat the final check in fp32 on the same weights",
     )
     ap.add_argument("--out", type=Path, default=Path("data/local_runs"))
     args = ap.parse_args()
@@ -587,30 +716,45 @@ def main() -> None:
         weights_stem.with_suffix(".final.pt"),
     )
 
-    # Final pass over the same val images: confusion matrix and scored support. With AMP on,
-    # repeat it in fp32 on the same weights, a paired test of eval-time precision.
+    # Final check on ALL val images (the per-epoch check scores a fixed sample, for
+    # comparability): confusion matrix, scored support, and a rare-class report.
     target_names = {0: "background", **registry.target_id2label}
     base_val = dataset_dict[("coralnet", "val")]
-    val_indices = val_ds.indices if isinstance(val_ds, Subset) else range(len(val_ds))
+    full_val_loader = DataLoader(base_val, shuffle=False, **{**loader_kwargs, "drop_last": False})
     scored_points = scored_points_per_class(
-        base_val,
-        list(val_indices)[: len(val_loader) * args.batch_size],  # drop_last may skip a tail
-        source_to_target,
-        registry.num_target_classes,
+        base_val, list(range(len(base_val))), source_to_target, registry.num_target_classes
     )
-    final_eval = {}
-    for name, use_amp in [("autocast", meta_model.use_amp), ("fp32", False)]:
-        if name == "fp32" and not meta_model.use_amp:
-            break
+    paths = class_root_paths(target_names, registry.benthic_hierarchy)
+    credit = {
+        lvl: credit_matrix(paths, registry.num_target_classes, depth)
+        for lvl, depth in CREDIT_LEVELS.items()
+    }
+    final_eval = {"scope": {"images": len(base_val), "points": int(scored_points[1:].sum())}}
+    passes = [("autocast", meta_model.use_amp)]
+    if args.paired_fp32_eval and meta_model.use_amp:
+        passes.append(("fp32", False))
+    for name, use_amp in passes:
         amp_setting, meta_model.use_amp = meta_model.use_amp, use_amp
-        cm, images_per_class = confusion_matrix(meta_model, val_loader, registry.num_target_classes)
+        per_image = per_image_confusion(meta_model, full_val_loader, registry.num_target_classes)
         meta_model.use_amp = amp_setting
-        final_eval[name] = summarize_confusion(cm, images_per_class, target_names, scored_points)
-        logging.info(
-            "Final eval (%s): mIoU over present classes %.4f",
-            name,
-            final_eval[name]["miou_present"],
+        cm, images_per_class = _collapse(per_image, registry.num_target_classes)
+        final_eval[name] = summarize_confusion(
+            cm, images_per_class, target_names, scored_points, credit
         )
+        final_eval[name]["groups"] = group_report(
+            per_image, scored_points, target_names, paths, credit, seed=args.seed
+        )
+        for group, g in final_eval[name]["groups"].items():
+            if "/" not in group:
+                logging.info(
+                    "Final eval (%s) %s: %d classes, %d found, mean IoU %.3f [%.3f-%.3f]",
+                    name,
+                    group,
+                    g["n_classes"],
+                    g["found"],
+                    g["mean_iou"],
+                    *g["mean_iou_ci95"],
+                )
 
     out_file = args.out / f"{meta_model.run_name}.json"
     payload = {
