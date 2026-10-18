@@ -1,6 +1,7 @@
 .PHONY: sync logs lcc-log check kernel \
 	train-local train-local-taxonomical train-local-dual compare-local compare-local-coralnet \
 	local-coralnet local-coralnet-smoke local-coralnet-short local-coralnet-long \
+	render-predictions label-studio label-studio-setup \
 	sm-sync sm-check sm-validate sm-dry-run sm-launch sm-smoke sm-require-env \
 	sm-jobs sm-status sm-logs sm-errors sm-metrics sm-require-job
 
@@ -109,6 +110,32 @@ local-coralnet-long: LOCAL_CORALNET_TAG  = long
 local-coralnet-long: LOCAL_CORALNET_ARGS = --val-mode images --per-class --epochs 20 \
 	--iters-per-epoch 200 --val-iters 50 --batch-size 8
 local-coralnet-long: local-coralnet
+
+# --- Browse predictions in Label Studio (local only; see scripts/diagnostics/render_predictions.py) ---
+# Paths anchor to the MAIN checkout's data/ so this also works from a worktree.
+MAIN_DATA_DIR         := $(abspath $(shell git rev-parse --path-format=absolute --git-common-dir)/../data)
+LABEL_STUDIO_VERSION  ?= 1.23.2
+LABEL_STUDIO_PORT     ?= 8080
+RENDER_SET            ?= lora-vs-focal
+RENDER_RUNS           ?= lora=20261017_221726 focal=20261017_224513
+RENDER_ARGS           ?=
+
+# Render one comparable set of runs (predicts every val photo, checks each rebuilt model
+# reproduces its stored results, writes panels + Label Studio files under data/label_studio_viewer/).
+render-predictions:
+	HF_HUB_OFFLINE=1 uv run python scripts/diagnostics/render_predictions.py --set $(RENDER_SET) \
+		$(foreach r,$(RENDER_RUNS),--run $(r)) $(RENDER_ARGS)
+
+# Local Label Studio (pinned, isolated via uvx, bound to 127.0.0.1; serves files under data/).
+label-studio:
+	LABEL_STUDIO_LOCAL_FILES_SERVING_ENABLED=true \
+	LABEL_STUDIO_LOCAL_FILES_DOCUMENT_ROOT=$(MAIN_DATA_DIR) \
+	uvx --from label-studio==$(LABEL_STUDIO_VERSION) label-studio start \
+		--data-dir $(MAIN_DATA_DIR)/labelstudio_viewer_db --port $(LABEL_STUDIO_PORT) --internal-host 127.0.0.1
+
+# Create a project for a rendered set (needs LABEL_STUDIO_API_KEY; Label Studio must be running).
+label-studio-setup:
+	uv run python scripts/diagnostics/label_studio_setup.py $(MAIN_DATA_DIR)/label_studio_viewer/$(RENDER_SET)
 
 # --- SageMaker TrainingJob (see wiki/SageMaker-Jobs.md) ---
 # Account ARNs in .env (gitignored), loaded by direnv. Login: aws sso login --profile wcs-sso
