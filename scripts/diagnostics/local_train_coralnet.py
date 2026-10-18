@@ -29,6 +29,7 @@ import random
 import re
 import subprocess
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -428,7 +429,9 @@ def _group_stats(cms: np.ndarray, ids: list[int], credit: dict[str, np.ndarray])
     predicted = cms[:, :, ids].sum(axis=1).astype(float)
     union = support + predicted - tp
     has = support > 0
-    with np.errstate(invalid="ignore", divide="ignore"):
+    # Bootstrap resamples can leave a group with no present class: nanmean warns, result is nan.
+    with np.errstate(invalid="ignore", divide="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
         iou = np.where(has, tp / np.where(union > 0, union, 1), np.nan)
         stats = {
             "mean_iou": np.nanmean(iou, axis=1),
