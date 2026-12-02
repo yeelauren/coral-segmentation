@@ -41,7 +41,7 @@ config:
   config_training: configs/training_config_dinov3_base.yaml
   config_data: configs/data_config_dinov3_base.yaml
   config_logger: configs/logger_config.yaml
-  overrides:            # scripts/train.py flag names without the leading --
+  overrides:            # Overrides fields, spelled like the scripts/train.py flags
     run-name: issue-129-dinov3-baseline-mermaid-coralnet-tiela
     experiment-name: baselines
     epochs: 200

@@ -64,7 +64,8 @@ bash docker/jobs/local_smoke.sh training
 make smoke-standard
 
 # Option B: Real data dry-run (slower, ~40 seconds, requires AWS access)
-uv run python scripts/train.py --run-yaml sagemaker/configs/baseline/run.yaml --dry-run
+uv run python scripts/train.py --run-yaml sagemaker/configs/baseline/run.yaml \
+    --dry-run --num-workers 0 --run-name baseline-dry-run
 
 # Expected output from both:
 #   ✓ Dataset loaded (mermaid 15.8k + coralnet 75.7k samples)

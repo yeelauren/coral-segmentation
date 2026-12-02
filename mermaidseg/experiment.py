@@ -244,8 +244,9 @@ _CONFIG_FILE_FIELDS = ("config_data", "config_model", "config_training", "config
 class ExperimentSpec(BaseModel):
     """The seg ``config:`` block of a run YAML — the validatable experiment identity.
 
-    The config-path defaults declared here are the only ones: ``scripts/train.py`` and
-    the SageMaker entrypoint both resolve an omitted path through this model.
+    The config-path defaults declared here are the only ones: ``scripts/train.py``
+    resolves an omitted path through this model, and the SageMaker entrypoint passes the
+    run YAML to ``scripts/train.py`` without reading the paths itself.
     """
 
     model_config = ConfigDict(extra="forbid")
