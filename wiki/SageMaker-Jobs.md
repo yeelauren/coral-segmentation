@@ -90,9 +90,12 @@ Outputs:
 - An MLflow run under the `--run-name` from the YAML's `config.overrides`.
 - Final model artifact at `s3://dev-datamermaid-sm-data/runs/<run-id>/output/`.
 
-A run YAML's `config:` block names the model/training/data/logger configs and any `overrides:`
-(forwarded to `scripts/train.py` as CLI flags). See `sagemaker/runs/example-training.yaml` for the
-shape.
+A run YAML's `config:` block names the model/training/data/logger configs and any `overrides:`.
+The in-container entrypoint passes the file to `scripts/train.py --run-yaml <path>`, which reads
+the block itself; override keys are the `scripts/train.py` flag names without the leading `--`.
+The same file works locally, and a flag typed after it wins:
+`uv run python scripts/train.py --run-yaml sagemaker/runs/example-training.yaml --epochs 1`. See
+`sagemaker/runs/example-training.yaml` for the shape.
 
 ## Run a processing job
 

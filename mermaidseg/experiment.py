@@ -3,13 +3,16 @@
 An "experiment" is the seg ``config:`` block of a run YAML: the four split-config paths
 (``config_data`` / ``config_model`` / ``config_training`` / ``config_logger``) plus a set of CLI
 ``overrides:``. That block was previously an *unmodeled* raw dict, consumed only by
-``scripts/sagemaker_train_entrypoint.py`` which forwards it to ``scripts/train.py`` as CLI flags —
+``scripts/sagemaker_train_entrypoint.py`` which forwarded it to ``scripts/train.py`` as CLI flags —
 so a typo'd ``metric-of-interest``, a missing config file, or a dataset section ``_run_training``
 cannot handle would only surface once a (paid) job was already running.
 
 This module gives that block one owner:
 
 - :class:`ExperimentSpec` models it (pydantic).
+- :class:`Overrides` is the single definition of the override contract: ``scripts/train.py``
+  generates its flags from it and reads a run YAML directly with ``--run-yaml``, which is what
+  the SageMaker entrypoint passes.
 - :meth:`Experiment.validate` runs fully **offline** checks (no torch/registry/AWS/API) so a run
   YAML can be checked on a laptop or in CI before launch.
 - :class:`Experiment` also owns the run assembly (datasets -> registry -> model -> evaluator) that

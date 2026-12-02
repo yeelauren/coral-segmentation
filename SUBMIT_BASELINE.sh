@@ -64,7 +64,7 @@ bash docker/jobs/local_smoke.sh training
 make smoke-standard
 
 # Option B: Real data dry-run (slower, ~40 seconds, requires AWS access)
-uv run python scripts/train_baseline.py --dry-run
+uv run python scripts/train.py --run-yaml sagemaker/configs/baseline/run.yaml --dry-run
 
 # Expected output from both:
 #   ✓ Dataset loaded (mermaid 15.8k + coralnet 75.7k samples)
@@ -158,7 +158,7 @@ make sm-baseline-status
 #   → Rebuild & push: docker push $IMG:training-latest
 
 # NaN loss or training errors
-#   → Reproduce locally: uv run python scripts/train_baseline.py ...
+#   → Reproduce locally: uv run python scripts/train.py --run-yaml sagemaker/configs/baseline/run.yaml ...
 #   → Check CloudWatch logs for specific error
 #   → See .docs/BASELINE_SUBMISSION.md section 8 for full troubleshooting
 
@@ -168,7 +168,6 @@ make sm-baseline-status
 # Quick start guide:       .docs/BASELINE_QUICK_START.md (1 page)
 # Full guide:              .docs/BASELINE_SUBMISSION.md (11 sections)
 # Configuration:           sagemaker/configs/baseline/
-# Training script:         scripts/train_baseline.py
-# Main training script:    scripts/train.py
+# Training script:         scripts/train.py
 
 # =============================================================================
