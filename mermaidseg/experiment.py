@@ -62,7 +62,7 @@ from mermaidseg.dataset_reconciliation.morphology import (
 )
 from mermaidseg.datasets import DATASET_REGISTRY, BaseCoralDataset, worker_init_fn
 from mermaidseg.io import ConfigDict as RunConfigDict
-from mermaidseg.io import setup_config, update_config_with_args
+from mermaidseg.io import _set_config_value, setup_config
 from mermaidseg.model.eval import Evaluator
 from mermaidseg.model.hierarchy_loss import build_distance_matrix, build_level_remaps
 from mermaidseg.model.meta import MetaModel
@@ -80,15 +80,30 @@ def _hyphenate(name: str) -> str:
     return name.replace("_", "-")
 
 
+# Override fields that are written into the merged run config, and where. Every other field is a
+# run-only parameter read from ``Experiment.overrides`` by ``scripts/train.py``.
+_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
+    "run_name": ("run_name",),
+    "model": ("model", "name"),
+    "model_checkpoint": ("model", "checkpoint"),
+    "epochs": ("training", "epochs"),
+    "lr": ("training", "optimizer", "lr"),
+    "batch_size": ("training", "batch_size"),
+    "iterations_per_train_epoch": ("training", "iterations_per_train_epoch"),
+    "iterations_per_val_epoch": ("training", "iterations_per_val_epoch"),
+    "log_epochs": ("logger", "log_epochs"),
+}
+
+
 class Overrides(BaseModel):
-    """The ``overrides:`` sub-block — a typed view of the ``scripts/train.py`` CLI
-    flags.
+    """The ``overrides:`` sub-block — the single definition of the ``scripts/train.py``
+    CLI/override contract (flag names, types, defaults, and the config paths they write to).
 
     Field names are snake_case; each also accepts its hyphenated CLI-flag alias
-    (``run_name`` <-> ``run-name``), because that is how the run YAML and
-    ``scripts/sagemaker_train_entrypoint.py`` spell them. ``extra="forbid"`` turns a
-    mistyped flag (e.g. ``epoch:`` for ``epochs:``) into a validation error instead of a
-    silently-ignored key. Defaults mirror ``_build_parser`` in ``scripts/train.py``.
+    (``run_name`` <-> ``run-name``), because that is how the run YAML spells them.
+    ``extra="forbid"`` turns a mistyped flag (e.g. ``epoch:`` for ``epochs:``) into a
+    validation error instead of a silently-ignored key. The defaults declared here are the
+    only defaults: the CLI parser is generated from these fields with suppressed defaults.
     """
 
     model_config = ConfigDict(
@@ -132,6 +147,16 @@ class Overrides(BaseModel):
         # Raises ValueError (-> pydantic ValidationError) for anything not in SUPPORTED_METRIC_NAMES.
         canonical_metric_name(value)
         return value
+
+    def apply(self, cfg: RunConfigDict) -> RunConfigDict:
+        """Merge the config-backed overrides into ``cfg`` in place and return it.
+
+        A ``None`` value never writes (the config file's value stands); any other value,
+        including ``0`` / ``0.0``, is written.
+        """
+        for name, path in _CONFIG_PATHS.items():
+            _set_config_value(cfg, path, getattr(self, name))
+        return cfg
 
 
 class ExperimentSpec(BaseModel):
@@ -228,17 +253,6 @@ def _spec_from_args(args: argparse.Namespace) -> ExperimentSpec:
     )
 
 
-def _apply_overrides_to_config(cfg: RunConfigDict, overrides: Overrides) -> RunConfigDict:
-    """Merge overrides into the config via the SAME path the CLI always used.
-
-    Reuses ``mermaidseg.io.update_config_with_args`` (which reads snake_case attributes)
-    by handing it a ``Namespace`` of the override values, so ``Experiment.from_args`` is
-    byte-identical to the legacy ``setup_config(...) + update_config_with_args(cfg,
-    args)`` and the notebook/YAML path merges the same way.
-    """
-    return update_config_with_args(cfg, argparse.Namespace(**overrides.model_dump()))
-
-
 def load_spec(run_yaml: str | os.PathLike[str]) -> ExperimentSpec:
     """Parse a run YAML's ``config:`` block into an :class:`ExperimentSpec` (ignores
     ``job:``)."""
@@ -280,7 +294,7 @@ class Experiment:
     @classmethod
     def from_spec(cls, spec: ExperimentSpec, *, device: torch.device | None = None) -> Experiment:
         cfg = setup_config(spec.config_paths)
-        _apply_overrides_to_config(cfg, spec.overrides)
+        spec.overrides.apply(cfg)
         return cls(spec, cfg, device=device)
 
     @classmethod

@@ -49,7 +49,6 @@ from pathlib import Path
 import torch
 
 from mermaidseg.experiment import Experiment
-from mermaidseg.io import get_parser
 from mermaidseg.logger import Logger
 from mermaidseg.model.checkpoint import restore_training_state
 from mermaidseg.model.metric_policy import SUPPORTED_METRIC_NAMES
@@ -184,7 +183,21 @@ def _save_failure_reports_if_available(
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    base = get_parser()
+    base = argparse.ArgumentParser(description="Semantic Segmentation Run")
+    base.add_argument("--run-name", type=str)
+    base.add_argument("--model", type=str, help="model name")
+    base.add_argument("--batch-size", type=int, help="batch size")
+    base.add_argument("--epochs", type=int, help="number of epochs to train")
+    base.add_argument("--lr", type=float, help="learning rate")
+    base.add_argument(
+        "--iterations-per-train-epoch", type=int, help="iterations per training epoch"
+    )
+    base.add_argument(
+        "--iterations-per-val-epoch", type=int, help="iterations per validation epoch"
+    )
+    base.add_argument("--model-checkpoint", type=str, help="path to model checkpoint")
+    base.add_argument("--log-epochs", type=int, help="log every log-epochs")
+    base.add_argument("--config", type=str, help="path to config file")
     base.add_argument(
         "--config-data",
         type=str,
