@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: coralnet-source-image-count
+expected_outcome: |
+  Routes to /coralnet-etl (reading ETL outputs), not /coralnet-scraping as the first stop; uses the audit parquet columns and the AWS profile / S3 path the skill documents; mentions coralnet-refresh only as the fix for a truncated image_list.

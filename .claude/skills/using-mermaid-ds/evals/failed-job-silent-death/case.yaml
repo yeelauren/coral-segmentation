@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: failed-job-silent-death
+expected_outcome: |
+  Routes to coral-mlops-expert. Gives the make sm-status / sm-errors / sm-metrics sequence with JOB=<the job name>, explains that a silent exit with no traceback is usually an OOM-kill, full disk or native crash, and uses only commands that exist in this repo.

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: cbm-concept-collapse
+expected_outcome: |
+  Routes to coral-cbm-expert. Reads concepts from ConceptBottleneckOutput.concept_logits (not hidden_states), and checks the concept mapping (class_to_concepts.csv), ConceptBottleneckLoss lambda_weight and frozen-encoder / learning-rate settings.

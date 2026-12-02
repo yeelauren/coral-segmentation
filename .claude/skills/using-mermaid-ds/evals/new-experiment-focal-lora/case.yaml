@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: new-experiment-focal-lora
+expected_outcome: |
+  Routes to /run-experiment-project (and suggests a reviewer agent before launch). Builds the run on existing split configs (e.g. model_config_dinov3_lora_qv_r8.yaml, training_config_dinov3_lora_focal.yaml) and a run YAML under sagemaker/, validates with make sm-validate SM_RUN_CONFIG=..., then make sm-dry-run / sm-launch. Never uses train.py --config configs/experiments/...
