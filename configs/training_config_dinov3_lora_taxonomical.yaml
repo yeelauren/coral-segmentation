@@ -30,6 +30,9 @@ training:
     # levels x ~1.2 GiB/level backward buffers at this class_subset/resolution, on top of
     # the tree-distance term). Dropped to 8 per this file's own documented fallback plan.
     batch_size: 8
+    # LoRA trains compute-bound in fp32 on A10G/L4; bf16 uses tensor cores (issue #208).
+    mixed_precision: true
+    mixed_precision_dtype: bfloat16
     class_subset: ['Acanthastrea', 'Acropora', 'Agaricia agaricites', 'Algae covered substrate', 'Alveopora',
                     'Astrea', 'Astreopora', 'Background', 'Bare substrate', 'Coscinaraea', 'Crustose coralline algae',
                     'Cyanobacteria', 'Cyphastrea', 'Dark', 'Dictyota', 'Diploastrea', 'Dipsastraea', 'Echinophyllia',

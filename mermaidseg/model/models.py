@@ -84,7 +84,9 @@ class LinearClassifier(torch.nn.Module):
             torch.Tensor: Per-pixel logits with shape (B, num_labels, token_height, token_width).
         """
         embeddings = embeddings.reshape(-1, self.height, self.width, self.in_channels)
-        embeddings = embeddings.permute(0, 3, 1, 2)
+        # Callers pass a strided slice (prefix tokens dropped), which MPS conv2d rejects or
+        # miscomputes (pytorch#169342).
+        embeddings = embeddings.permute(0, 3, 1, 2).contiguous()
 
         return self.classifier(embeddings)
 
@@ -125,7 +127,7 @@ class ConceptHead(torch.nn.Module):
             torch.Tensor: Per-pixel concept logits with shape (B, num_concepts, token_height, token_width).
         """
         embeddings = embeddings.reshape(-1, self.height, self.width, self.in_channels)
-        embeddings = embeddings.permute(0, 3, 1, 2)
+        embeddings = embeddings.permute(0, 3, 1, 2).contiguous()  # see LinearClassifier.forward
 
         return self.concept_classifier(embeddings)
 
@@ -734,12 +736,7 @@ class _ConceptBottleneckDPTDINOv3(_DPTDINOv3Base):
         concept_features = torch.nn.functional.interpolate(
             concept_features, size=x.shape[-2:], mode="bilinear", align_corners=False
         )
-        if concept_features.device.type == "cuda":
-            with torch.autocast(device_type="cuda", enabled=False):
-                logits, concept_outputs, concept_logits = self._forward_concept_tail(
-                    concept_features
-                )
-        else:
+        with torch.autocast(device_type=concept_features.device.type, enabled=False):
             logits, concept_outputs, concept_logits = self._forward_concept_tail(concept_features)
         return ConceptBottleneckOutput(
             loss=None,
