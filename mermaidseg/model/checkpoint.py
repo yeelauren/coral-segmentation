@@ -100,8 +100,9 @@ def restore_training_state(
     freshly-constructed instances so training continues with the correct momentum and LR schedule.
     Returns ``checkpoint["epoch"] + 1`` (the checkpoint records the last *completed* epoch).
 
-    Minimal-resume by design: RNG, AMP ``GradScaler``, the LR-warmup counter, and early-stopping
-    state are *not* restored (they are not persisted), so a resumed run continues correctly but is
+    Minimal-resume by design: RNG, AMP ``GradScaler`` and early-stopping
+    state are *not* restored (they are not persisted; LR-warmup progress is restored
+    separately by ``MetaModel.load_warmup_state_dict``), so a resumed run continues correctly but is
     not bit-for-bit identical to an uninterrupted one. Requires a *full* checkpoint (the one logged
     under ``artifact_path="checkpoints"``); the lean ``best-model`` snapshot has no optimizer state
     and will raise ``KeyError`` here — which is intended, since it cannot resume training.

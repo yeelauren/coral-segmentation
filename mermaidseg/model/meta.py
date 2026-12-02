@@ -1,6 +1,7 @@
 import logging
 import os
 import time
+from collections.abc import Mapping
 from typing import Any
 
 import albumentations as A
@@ -53,6 +54,24 @@ def _resolve_amp_dtype(dtype_config: Any | None) -> torch.dtype:
     raise ValueError(
         f"Unsupported mixed_precision_dtype={dtype_config!r}; expected 'bfloat16' or 'float16'."
     )
+
+
+def _resolve_amp(device_type: str, enabled: bool, dtype: torch.dtype) -> tuple[bool, torch.dtype]:
+    """Return ``(use_amp, dtype)`` for autocast on ``device_type``.
+
+    Autocast runs on CUDA and MPS only. MPS always uses bf16 (no GradScaler, and faster
+    than fp16 on Apple silicon); CUDA falls back to fp32 when the GPU lacks bf16.
+    """
+    if not enabled or device_type not in {"cuda", "mps"}:
+        return False, dtype
+    if device_type == "mps":
+        if dtype != torch.bfloat16:
+            logger.info("MPS autocast: using bfloat16 instead of %s.", dtype)
+        return True, torch.bfloat16
+    if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
+        logger.warning("CUDA bf16 autocast is not supported on this GPU; disabling AMP.")
+        return False, dtype
+    return True, dtype
 
 
 class MetaModel:
@@ -185,11 +204,10 @@ class MetaModel:
         mixed_precision_dtype = training_kwargs.pop("mixed_precision_dtype", None)
         max_grad_norm = training_kwargs.pop("max_grad_norm", 1.0)
         self.max_grad_norm = float(max_grad_norm) if max_grad_norm is not None else None
-        self.amp_dtype = _resolve_amp_dtype(mixed_precision_dtype)
-        self.use_amp = bool(mixed_precision) and torch.cuda.is_available()
-        if self.use_amp and self.amp_dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
-            logger.warning("CUDA bf16 autocast is not supported on this GPU; disabling AMP.")
-            self.use_amp = False
+        self.amp_device_type = torch.device(device).type
+        self.use_amp, self.amp_dtype = _resolve_amp(
+            self.amp_device_type, bool(mixed_precision), _resolve_amp_dtype(mixed_precision_dtype)
+        )
         self.scaler = torch.amp.GradScaler(enabled=self.use_amp and self.amp_dtype == torch.float16)
         self.iterations_per_train_epoch = training_kwargs.get("iterations_per_train_epoch")
         self.iterations_per_val_epoch = training_kwargs.get("iterations_per_val_epoch")
@@ -308,6 +326,39 @@ class MetaModel:
         self.warmup_scheduler.step()
         self._warmup_iters_completed += 1
 
+    def warmup_state_dict(self) -> dict[str, Any]:
+        """Return the LR-warmup progress to store in a resumable checkpoint."""
+        state: dict[str, Any] = {"iters_completed": self._warmup_iters_completed}
+        if self.warmup_scheduler is not None:
+            state["scheduler"] = self.warmup_scheduler.state_dict()
+        return state
+
+    def load_warmup_state_dict(self, state: Mapping[str, Any] | None) -> None:
+        """Restore LR-warmup progress after the optimizer state has been loaded.
+
+        Without this, a resumed run restarts warmup from step 0 on top of the restored
+        learning rate, and ``LinearLR`` multiplies that rate by ``1 / warmup_start_factor``
+        (100x at the default 0.01). A checkpoint written before warmup state was saved
+        (``state is None``) is treated as past warmup: the restored optimizer already
+        carries the learning rate it had reached.
+        """
+        if self.warmup_scheduler is None:
+            return
+        if state is None:
+            logger.warning(
+                "Checkpoint has no warmup state; treating LR warmup as complete on resume."
+            )
+            self._warmup_iters_completed = self.warmup_iters
+            return
+        self._warmup_iters_completed = int(state["iters_completed"])
+        if "scheduler" in state:
+            self.warmup_scheduler.load_state_dict(state["scheduler"])
+
+    def _autocast(self) -> torch.autocast:
+        return torch.autocast(
+            device_type=self.amp_device_type, dtype=self.amp_dtype, enabled=self.use_amp
+        )
+
     def _optimizer_step(self, loss: torch.Tensor) -> bool:
         """Run backward + AMP optimizer step with optional gradient clipping.
 
@@ -387,7 +438,7 @@ class MetaModel:
         if target_dim is None:
             target_dim = (inputs.size(-2), inputs.size(-1))
 
-        with torch.autocast(device_type="cuda", dtype=self.amp_dtype, enabled=self.use_amp):
+        with self._autocast():
             segmentation_outputs = self.model(inputs)
 
         if self.training_mode == "concept-bottleneck":
@@ -439,7 +490,7 @@ class MetaModel:
         if target_dim is None:
             target_dim = (images.size(-2), images.size(-1))
 
-        with torch.autocast(device_type="cuda", dtype=self.amp_dtype, enabled=self.use_amp):
+        with self._autocast():
             segmentation_outputs = self.model(images)
 
         if self.training_mode == "concept-bottleneck":
@@ -529,6 +580,9 @@ class MetaModel:
         apart (the structural cause of the historical ``val = 0.0`` bug).
         """
         train = role == "train"
+        # Set the mode here, not in callers: ``train_model`` switches to eval mode for
+        # validation, and without this every epoch after the first trained with dropout off.
+        self.model.train(train)
         if train and self.freeze_encoder and hasattr(self.model, "freeze_encoder"):
             self.model.freeze_encoder()
 

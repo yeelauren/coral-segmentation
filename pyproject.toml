@@ -144,6 +144,7 @@ markers = [
     "integration: marks tests as integration tests",
     "live: marks tests as live integration tests requiring S3 and/or CoralNet access (deselect with '-m \"not live\"')",
     "smoke: marks fast offline smoke tests of the training pipeline wiring",
+    "mps: Apple-silicon (MPS) tests, run locally only (deselected in CI with '-m \"not mps\"')",
 ]
 
 [tool.coverage.run]

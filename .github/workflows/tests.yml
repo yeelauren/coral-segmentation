@@ -28,5 +28,5 @@ jobs:
         # --extra all installs the slim core's optional deps (mlflow, torchmetrics, ibis, bs4, …)
         # for the training/ETL test modules. It deliberately excludes the `test-live` extra
         # (playwright) — live tests need a browser (`playwright install`) and run outside CI, so we
-        # also deselect them with `not live`.
-        run: uv run --extra all --group tests pytest -m "not slow and not integration and not live" --cov=mermaidseg --cov-report=term-missing
+        # also deselect them with `not live`. `mps` tests need Apple silicon and run locally only.
+        run: uv run --extra all --group tests pytest -m "not slow and not integration and not live and not mps" --cov=mermaidseg --cov-report=term-missing

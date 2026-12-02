@@ -851,6 +851,8 @@ class Logger:
         meta_model_run.model = meta_model_run.model.to(meta_model_run.device)
         if hasattr(meta_model_run, "scheduler"):
             checkpoint["scheduler_state_dict"] = meta_model_run.scheduler.state_dict()
+        if hasattr(meta_model_run, "warmup_state_dict"):
+            checkpoint["warmup_state"] = meta_model_run.warmup_state_dict()
 
         model_path = (
             f"{self.checkpoint_dir}/model_checkpoints/{meta_model_run.run_name}/model_epoch{epoch}"
@@ -906,7 +908,7 @@ class Logger:
                     best_checkpoint = {
                         k: v
                         for k, v in checkpoint.items()
-                        if k not in ("optimizer_state_dict", "scheduler_state_dict")
+                        if k not in ("optimizer_state_dict", "scheduler_state_dict", "warmup_state")
                     }
                     with tempfile.TemporaryDirectory() as tmpdir:
                         best_pt = os.path.join(tmpdir, "model.pt")

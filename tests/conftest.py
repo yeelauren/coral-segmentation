@@ -18,6 +18,16 @@ NUM_CLASSES = 4
 IMAGE_SIZE = (56, 56)
 
 
+def pytest_collection_modifyitems(config, items):
+    """Skip ``@pytest.mark.mps`` tests on machines without Apple-silicon MPS."""
+    if torch.backends.mps.is_available():
+        return
+    skip_mps = pytest.mark.skip(reason="MPS not available")
+    for item in items:
+        if item.get_closest_marker("mps"):
+            item.add_marker(skip_mps)
+
+
 class FakeMetaModel:
     """Minimal MetaModel substitute used by Logger tests."""
 

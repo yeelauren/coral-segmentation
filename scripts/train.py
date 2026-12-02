@@ -450,6 +450,7 @@ def _run_training(args: argparse.Namespace) -> None:
                     checkpoint,
                     scheduler=getattr(meta_model, "scheduler", None),
                 )
+                meta_model.load_warmup_state_dict(checkpoint.get("warmup_state"))
                 logging.info("Resuming training from epoch %d (spot restart)", start_epoch)
             else:
                 logging.warning(
