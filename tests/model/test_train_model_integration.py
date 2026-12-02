@@ -695,3 +695,29 @@ def test_main_rejects_a_bad_run_yaml_before_training(tmp_path, monkeypatch) -> N
         train_script.main()
 
     assert seen == {}
+
+
+def test_main_warns_about_run_yaml_job_env_missing_locally(tmp_path, monkeypatch, caplog) -> None:
+    """``job.env`` is exported by the SageMaker launcher and entrypoint, not by
+    ``train.py``. A local ``--run-yaml`` run must say which of those variables are
+    unset, or it silently trains on something else (e.g. another CoralNet parquet)."""
+    run_yaml = tmp_path / "run.yaml"
+    run_yaml.write_text(
+        "job:\n  env:\n    PINNED_BY_THE_JOB: some/key.parquet\n    ALREADY_EXPORTED: x\n"
+        "config: {}\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PINNED_BY_THE_JOB", raising=False)
+    monkeypatch.setenv("ALREADY_EXPORTED", "local-value")
+    monkeypatch.setattr("sys.argv", ["train.py", "--run-yaml", str(run_yaml)])
+    monkeypatch.setattr(train_script, "_setup_logging", lambda log_dir: None)
+    monkeypatch.setattr(train_script, "_run_training", lambda args: None)
+    monkeypatch.setattr(train_script.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(train_script.faulthandler, "enable", lambda: None)
+
+    with caplog.at_level(logging.WARNING):
+        train_script.main()
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("PINNED_BY_THE_JOB=some/key.parquet" in w for w in warnings), warnings
+    assert not any("ALREADY_EXPORTED" in w for w in warnings), warnings

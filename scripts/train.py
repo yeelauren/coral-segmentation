@@ -47,6 +47,7 @@ from datetime import datetime
 from pathlib import Path
 
 import torch
+import yaml
 
 from mermaidseg.experiment import Experiment, ExperimentSpec
 from mermaidseg.logger import Logger
@@ -188,10 +189,34 @@ def _build_parser() -> argparse.ArgumentParser:
         "--run-yaml",
         type=str,
         default=None,
-        help="run YAML whose config: block supplies the configs and overrides; explicit flags win",
+        help=(
+            "run YAML whose config: block supplies the configs and overrides; explicit flags win. "
+            "Its job.env is not applied here: export those variables yourself for a local run"
+        ),
     )
     ExperimentSpec.add_cli_arguments(parser)
     return parser
+
+
+def _warn_unset_job_env(run_yaml: str | None) -> None:
+    """Warn about ``job.env`` variables of ``run_yaml`` that are not set in this process.
+
+    On SageMaker the launcher and the in-container entrypoint export ``job.env`` before this
+    script starts. A local ``--run-yaml`` run has no such step, so without the warning it would
+    quietly use other values (most committed run YAMLs pin the CoralNet annotations parquet this
+    way).
+    """
+    if not run_yaml:
+        return
+    job = (yaml.safe_load(Path(run_yaml).read_text()) or {}).get("job") or {}
+    unset = {k: v for k, v in (job.get("env") or {}).items() if k not in os.environ}
+    if unset:
+        logging.warning(
+            "%s sets job.env variables that are not set in this environment, so this run will "
+            "not match the SageMaker job. Export them first: %s",
+            run_yaml,
+            " ".join(f"{k}={v}" for k, v in unset.items()),
+        )
 
 
 def main() -> None:
@@ -210,6 +235,7 @@ def main() -> None:
 
     log_dir = Path(overrides.log_dir)
     _setup_logging(log_dir)
+    _warn_unset_job_env(getattr(args, "run_yaml", None))
     pid_file = log_dir / "train.pid"
     _write_pid(pid_file)
 
