@@ -219,3 +219,17 @@ When creating a new issue, select the appropriate template:
 - **Experiment**: Track modeling experiments and approaches for solving the problem.
 - **Model**: Productionalize a successful experiment and prepare it for deployment.
 - **Bug Report**: Report bugs, errors, or unexpected behavior in the codebase.
+
+## Claude Code agents and skills
+
+Project agents and skills live in `.claude/agents/` and `.claude/skills/`. Start with the `/using-mermaid-ds` skill, which routes a task to the right agent or skill.
+
+- **Claude Code, in this repo:** nothing to install. They load when you open the repo.
+- **Claude Code, in another repo:** install the `mermaid-ds` plugin from this repo's marketplace:
+
+  ```text
+  /plugin marketplace add yeelauren/coral-segmentation
+  /plugin install mermaid-ds@mermaid-ds
+  ```
+
+  Don't install the plugin in this repo as well, or every agent and skill appears twice (once as `mermaid-ds:<name>`).

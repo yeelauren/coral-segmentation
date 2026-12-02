@@ -1,0 +1,14 @@
+{
+  "name": "mermaid-ds",
+  "owner": {
+    "name": "Lauren Yee"
+  },
+  "description": "Claude Code agents and skills for the MermaidSeg coral reef segmentation project.",
+  "plugins": [
+    {
+      "name": "mermaid-ds",
+      "source": "./",
+      "description": "MermaidSeg agents and skills for coral reef segmentation: DINOv3/CBM training, experiment config review, MLflow/SageMaker, CoralNet ETL and benthic taxonomy."
+    }
+  ]
+}
