@@ -161,6 +161,54 @@ hot path; `Experiment.validate` emits an advisory if you pair it with `num_worke
 ≤32 GiB instance. If host RAM is ever tight, set `persistent-workers: false` in the run YAML
 `overrides:` (reclaims worker RAM every epoch) or move to a `4xlarge`.
 
+## Common launch errors
+
+`$ACCT` and `$IMG` are the variables from [build and push the image](#one-time-build-and-push-the-image).
+
+### `FileNotFoundError: ... configs/<file>.yaml`
+
+**Cause:** the image was built before that config was added. `docker/jobs/Dockerfile` copies
+`configs/` into the image at build time, so a job only sees the configs that existed when the
+image was built.
+
+**Fix:** rebuild and push the image (see the build section above) whenever you add or change
+anything under `configs/`. Push a dated tag as well as `training-latest`, following the tag
+convention in `docker/jobs/CLAUDE.md`:
+
+```bash
+docker tag $IMG:training-latest $IMG:training-$(date +%Y-%m-%d)
+docker push $IMG:training-$(date +%Y-%m-%d)
+```
+
+### `docker push` goes to Docker Hub
+
+**Symptom:** `The push refers to repository [docker.io/library/mermaid-segmentation-jobs...]`
+followed by `push access denied`.
+
+**Cause:** the tag has no ECR registry prefix, so Docker defaults to Docker Hub.
+
+**Fix:** re-tag with the full ECR URI and log in with the launcher profile. `mermaid-core` can
+pull from ECR but not push.
+
+```bash
+aws ecr get-login-password --region us-east-1 --profile wcs-launcher \
+    | docker login --username AWS --password-stdin $ACCT.dkr.ecr.us-east-1.amazonaws.com
+docker tag mermaid-segmentation-jobs:training-smoke-local $IMG:training-latest
+docker push $IMG:training-latest
+```
+
+### `MLFLOW_TRACKING_URI is not set — MLflow will log to a local filesystem store.`
+
+**Status:** a warning, not a failure. Training continues, but metrics go to a local store inside
+the container and are lost when the job ends.
+
+**Cause:** the job was launched without a tracking URI. `scripts/launch_training.py` passes
+`MLFLOW_TRACKING_URI` into the container from its `--mlflow-tracking-uri` flag, and
+`make sm-launch` refuses to run without it.
+
+**Fix:** set `MLFLOW_TRACKING_URI` in `.env` (see `.env.example`) and launch with
+`make sm-launch` rather than calling the launcher directly.
+
 ## Debug a failed job
 
 The Makefile wraps the common CloudWatch/SageMaker queries. All are read-only and take
@@ -211,16 +259,16 @@ aws cloudwatch get-metric-statistics --namespace /aws/sagemaker/TrainingJobs \
 
 ### Known gotchas (data-loading path)
 
-- **A silent `exit code 1` with no traceback is usually a native crash** (segfault in
-  libjpeg/PIL/boto3/CUDA), which Python can't print by default. The container sets
-  `PYTHONUNBUFFERED=1` but **not** `PYTHONFAULTHANDLER` — enabling faulthandler is the way to get
-  a C-level stack into CloudWatch for the next occurrence. Until then, silent deaths can only be
-  triaged by `make sm-metrics` (see the table above), not by reading logs.
-- **Dataset S3 clients are fork/pickle-unsafe.** Each dataset holds `self.s3 = boto3.client(...)`
-  created before the DataLoader forks its workers. On Linux (SageMaker) `fork` tolerates this;
-  running the same code locally on macOS (default `spawn`) with `num_workers>0` fails immediately
-  with `PicklingError: Can't pickle botocore.client.S3`. Keep local runs at `num_workers=0` unless
-  the client is made per-process (lazy property + dropped in `__getstate__`).
+- **faulthandler is on, so a native crash leaves a stack.** The jobs image sets
+  `PYTHONFAULTHANDLER=1` (`docker/jobs/Dockerfile`) and `scripts/train.py` calls
+  `faulthandler.enable()`, so a segfault or abort in libjpeg/PIL/boto3/CUDA dumps a C-level stack
+  to CloudWatch. If a job still dies with **no** traceback and no stack, it was most likely killed
+  with SIGKILL (the OOM-killer), which nothing can catch: triage it with `make sm-metrics` (see the
+  table above). Images built before this change (commit `be6ce43`, 2026-07-24) don't have it.
+- **Dataset S3 clients are per-process.** `BaseCoralDataset.s3` is a lazy property: each process
+  (and each forked or spawned DataLoader worker) creates its own client, and `__getstate__` drops
+  it before pickling. Local runs on macOS (`spawn`) can therefore use `num_workers>0`; older code
+  failed there with `PicklingError: Can't pickle botocore.client.S3`.
 - **Persistent DataLoader workers + host-RAM growth (the dinov3-lora-qv-r8 OOM).** Under Linux
   `fork`, a persistent worker that touched pandas object columns / str-keyed dicts every sample
   copy-on-write-privatized their pages and never reclaimed them — host RAM climbed ~4 GB/day to a
@@ -228,8 +276,8 @@ aws cloudwatch get-metric-statistics --namespace /aws/sagemaker/TrainingJobs \
   (`BaseCoralDataset._build_annotation_index`), which keeps forked workers CoW-clean, so
   `persistent_workers=True` is safe. To diagnose any recurrence, launch with
   `MERMAIDSEG_LOG_WORKER_RSS=1` (logs per-worker RSS) and reproduce/quantify with
-  `scripts/diagnostics/dataloader_rss_repro.py`. Full write-up: `docs/investigating-training-runs.md`
-  and `scripts/diagnostics/dataloader_rss_findings.md`.
+  `scripts/diagnostics/dataloader_rss_repro.py`. Full write-up:
+  `scripts/diagnostics/dataloader_rss_findings.md`.
 
 Or reproduce locally:
 
