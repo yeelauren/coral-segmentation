@@ -12,6 +12,7 @@ import pytest
 import torch
 
 import mermaidseg.model.train as train_module
+import scripts.train as train_script
 from mermaidseg.model.train import (
     _enforce_load_failure_rate,
     _loader_load_failure_count,
@@ -377,25 +378,11 @@ def test_early_stopping_runs_final_test_eval_on_stop_epoch(monkeypatch) -> None:
 
 def test_cli_metric_of_interest_argument_is_supported() -> None:
     parser = _build_parser()
-    args = parser.parse_args(
-        [
-            "--config",
-            "configs/data_config.yaml",
-            "--metric-of-interest",
-            "miou",
-        ]
-    )
-    assert args.metric_of_interest == "miou"
+    ns = parser.parse_args(["--metric-of-interest", "miou_weighted"])
+    assert ns.metric_of_interest == "miou_weighted"
 
     with pytest.raises(SystemExit):
-        parser.parse_args(
-            [
-                "--config",
-                "configs/data_config.yaml",
-                "--metric-of-interest",
-                "precision",
-            ]
-        )
+        parser.parse_args(["--metric-of-interest", "precision"])
 
 
 def test_configure_third_party_loggers_suppresses_botocore_token_info() -> None:
@@ -646,3 +633,24 @@ def test_train_model_logs_test_time_taken_to_logger(monkeypatch) -> None:
     assert "test/time_taken" in logged_keys, (
         f"test/time_taken not logged (got {sorted(logged_keys)})"
     )
+
+
+def test_main_reads_process_flags_from_override_defaults(tmp_path, monkeypatch) -> None:
+    """The generated parser suppresses defaults, so ``main`` must take ``log_dir`` and
+    ``auto_shutdown`` from ``Overrides`` rather than from the parsed namespace."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["train.py"])
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(
+        train_script, "_setup_logging", lambda log_dir: seen.setdefault("log_dir", log_dir)
+    )
+    monkeypatch.setattr(train_script, "_run_training", lambda args: seen.setdefault("ran", True))
+    monkeypatch.setattr(train_script.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(train_script.faulthandler, "enable", lambda: None)
+    monkeypatch.setattr(
+        train_script, "_stop_current_space", lambda: seen.setdefault("shutdown", True)
+    )
+
+    train_script.main()
+
+    assert seen == {"log_dir": Path("logs"), "ran": True}

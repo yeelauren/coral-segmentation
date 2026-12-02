@@ -3,6 +3,7 @@ override merge and CLI generation, and offline dry-run assembly."""
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -489,6 +490,55 @@ def test_overrides_apply_skips_none_but_writes_zero(monkeypatch):
     Overrides(epochs=None, iterations_per_train_epoch=0).apply(cfg)
     assert cfg.training.epochs == before
     assert cfg.training.iterations_per_train_epoch == 0
+
+
+# --------------------------------------------------------------------------------------
+# CLI generation: the parser is derived from Overrides / ExperimentSpec, never hand-written.
+# --------------------------------------------------------------------------------------
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser()
+    ExperimentSpec.add_cli_arguments(p)
+    return p
+
+
+def test_cli_flags_cover_every_override_and_config_field():
+    dests = {a.dest for a in _parser()._actions if a.dest != "help"}
+    assert dests == set(Overrides.model_fields) | {
+        "config_data",
+        "config_model",
+        "config_training",
+        "config_logger",
+    }
+
+
+def test_cli_defaults_live_only_in_overrides():
+    assert vars(_parser().parse_args([])) == {}
+    assert Overrides.from_namespace(argparse.Namespace()).per_class_metrics is None
+
+
+def test_cli_bool_flags_accept_both_forms():
+    ns = _parser().parse_args(["--early-stopping", "--no-persistent-workers"])
+    o = Overrides.from_namespace(ns)
+    assert o.early_stopping is True and o.persistent_workers is False
+
+
+def test_cli_unknown_metric_fails_at_parse_time():
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["--metric-of-interest", "bogus"])
+
+
+def test_cli_typo_flag_fails_at_parse_time():
+    # Not `--epoch`: argparse accepts an unambiguous prefix of `--epochs` (allow_abbrev).
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["--epocs", "3"])
+
+
+def test_from_namespace_over_base_keeps_untouched_fields():
+    base = Overrides(seed=7, early_stopping=True)
+    o = Overrides.from_namespace(argparse.Namespace(epochs=3), base=base)
+    assert (o.seed, o.early_stopping, o.epochs) == (7, True, 3)
 
 
 def test_from_run_yaml_loads_spec_and_applies_overrides(monkeypatch):

@@ -48,10 +48,9 @@ from pathlib import Path
 
 import torch
 
-from mermaidseg.experiment import Experiment
+from mermaidseg.experiment import Experiment, ExperimentSpec
 from mermaidseg.logger import Logger
 from mermaidseg.model.checkpoint import restore_training_state
-from mermaidseg.model.metric_policy import SUPPORTED_METRIC_NAMES
 from mermaidseg.model.train import train_model
 
 _METADATA = Path("/opt/ml/metadata/resource-metadata.json")
@@ -183,127 +182,16 @@ def _save_failure_reports_if_available(
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    base = argparse.ArgumentParser(description="Semantic Segmentation Run")
-    base.add_argument("--run-name", type=str)
-    base.add_argument("--model", type=str, help="model name")
-    base.add_argument("--batch-size", type=int, help="batch size")
-    base.add_argument("--epochs", type=int, help="number of epochs to train")
-    base.add_argument("--lr", type=float, help="learning rate")
-    base.add_argument(
-        "--iterations-per-train-epoch", type=int, help="iterations per training epoch"
-    )
-    base.add_argument(
-        "--iterations-per-val-epoch", type=int, help="iterations per validation epoch"
-    )
-    base.add_argument("--model-checkpoint", type=str, help="path to model checkpoint")
-    base.add_argument("--log-epochs", type=int, help="log every log-epochs")
-    base.add_argument("--config", type=str, help="path to config file")
-    base.add_argument(
-        "--config-data",
-        type=str,
-        default="configs/data_config.yaml",
-        help="path to data config file",
-    )
-    base.add_argument(
-        "--config-model",
-        type=str,
-        default="configs/model_config_cbm.yaml",
-        help="path to model config file",
-    )
-    base.add_argument(
-        "--config-training",
-        type=str,
-        default="configs/training_config_cbm.yaml",
-        help="path to training config file",
-    )
-    base.add_argument(
-        "--config-logger",
-        type=str,
-        default="configs/logger_config.yaml",
-        help="path to logger config file",
-    )
-    base.add_argument(
-        "--experiment-name",
+    """The CLI is generated from ``ExperimentSpec`` / ``Overrides``; add flags there."""
+    parser = argparse.ArgumentParser(description="Semantic Segmentation Run")
+    parser.add_argument(
+        "--run-yaml",
         type=str,
         default=None,
-        help="MLflow experiment name; overrides the logger config (e.g. 'baselines')",
+        help="run YAML whose config: block supplies the configs and overrides; explicit flags win",
     )
-    base.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="run one batch only (smoke test)",
-    )
-    base.add_argument(
-        "--auto-shutdown",
-        action="store_true",
-        help="stop the SageMaker space after a clean training finish",
-    )
-    base.add_argument(
-        "--log-dir",
-        type=str,
-        default="logs",
-        help="directory for log files and PID file",
-    )
-    base.add_argument(
-        "--failure-report-path",
-        type=str,
-        default=None,
-        help="optional parquet path for data-load failure report (default: logs/data_load_failures_<timestamp>.parquet)",
-    )
-    base.add_argument(
-        "--early-stopping",
-        action="store_true",
-        help="enable early stopping on validation metric_of_interest",
-    )
-    base.add_argument(
-        "--early-stopping-patience",
-        type=int,
-        default=10,
-        help="epochs without improvement before early stopping",
-    )
-    base.add_argument(
-        "--early-stopping-min-delta",
-        type=float,
-        default=0.0,
-        help="minimum improvement required to reset early stopping patience",
-    )
-    base.add_argument(
-        "--metric-of-interest",
-        type=str,
-        default="miou",
-        choices=sorted(SUPPORTED_METRIC_NAMES),
-        help="metric used for checkpointing and early stopping",
-    )
-    base.add_argument(
-        "--per-class-metrics",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help=(
-            "log per-class f1/iou in addition to macro accuracy/miou. "
-            "Default: on for training_mode=standard, off for concept/concept-bottleneck "
-            "(taxonomic rank cardinality, e.g. genus, makes per-class series numerous)."
-        ),
-    )
-    base.add_argument(
-        "--seed",
-        type=int,
-        default=42,
-        help="random seed for reproducibility",
-    )
-    base.add_argument(
-        "--num-workers",
-        type=int,
-        default=0,
-        help="DataLoader num_workers (default: 0)",
-    )
-    base.add_argument(
-        "--persistent-workers",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Keep DataLoader workers alive across epochs (default: on). "
-        "--no-persistent-workers reclaims worker RAM every epoch (tightest-RAM instances).",
-    )
-    return base
+    ExperimentSpec.add_cli_arguments(parser)
+    return parser
 
 
 def main() -> None:
@@ -316,8 +204,11 @@ def main() -> None:
 
     parser = _build_parser()
     args = parser.parse_args()
+    # The parser carries no defaults (they live in Overrides), so process flags are read from
+    # the resolved overrides, not from the namespace.
+    overrides = ExperimentSpec.from_namespace(args).overrides
 
-    log_dir = Path(args.log_dir)
+    log_dir = Path(overrides.log_dir)
     _setup_logging(log_dir)
     pid_file = log_dir / "train.pid"
     _write_pid(pid_file)
@@ -337,7 +228,7 @@ def main() -> None:
     finally:
         _cleanup_pid(pid_file)
 
-    if args.auto_shutdown:
+    if overrides.auto_shutdown:
         _SHUTDOWN_GRACE_SEC = 5
         logging.info("Waiting %ds for MLflow flush before shutdown...", _SHUTDOWN_GRACE_SEC)
         time.sleep(_SHUTDOWN_GRACE_SEC)

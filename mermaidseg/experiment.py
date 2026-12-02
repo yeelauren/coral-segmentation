@@ -30,7 +30,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import torch
 import yaml
@@ -66,7 +66,7 @@ from mermaidseg.io import _set_config_value, setup_config
 from mermaidseg.model.eval import Evaluator
 from mermaidseg.model.hierarchy_loss import build_distance_matrix, build_level_remaps
 from mermaidseg.model.meta import MetaModel
-from mermaidseg.model.metric_policy import canonical_metric_name
+from mermaidseg.model.metric_policy import SUPPORTED_METRIC_NAMES, canonical_metric_name
 from mermaidseg.sagemaker.launcher_config import parse_run_config
 
 # A split value of ``None`` or the literal string ``"None"`` disables that split — this mirrors
@@ -95,6 +95,12 @@ _CONFIG_PATHS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _cli_type(annotation: Any) -> Any:
+    """The argparse ``type`` for a field annotation: ``int | None`` -> ``int``."""
+    non_none = [arg for arg in get_args(annotation) if arg is not type(None)]
+    return non_none[0] if non_none else annotation
+
+
 class Overrides(BaseModel):
     """The ``overrides:`` sub-block — the single definition of the ``scripts/train.py``
     CLI/override contract (flag names, types, defaults, and the config paths they write to).
@@ -114,32 +120,67 @@ class Overrides(BaseModel):
     )
 
     run_name: str | None = None
-    experiment_name: str | None = None
-    model: str | None = None
-    model_checkpoint: str | None = None
-    epochs: int | None = None
-    batch_size: int | None = None
-    lr: float | None = None
-    iterations_per_train_epoch: int | None = None
-    iterations_per_val_epoch: int | None = None
-    log_epochs: int | None = None
-    seed: int = 42
-    num_workers: int = 0
+    experiment_name: str | None = Field(
+        None, description="MLflow experiment name; overrides the logger config (e.g. 'baselines')"
+    )
+    model: str | None = Field(None, description="model name")
+    model_checkpoint: str | None = Field(None, description="path to model checkpoint")
+    epochs: int | None = Field(None, description="number of epochs to train")
+    batch_size: int | None = Field(None, description="batch size")
+    lr: float | None = Field(None, description="learning rate")
+    iterations_per_train_epoch: int | None = Field(
+        None, description="iterations per training epoch"
+    )
+    iterations_per_val_epoch: int | None = Field(
+        None, description="iterations per validation epoch"
+    )
+    log_epochs: int | None = Field(None, description="log every log-epochs")
+    seed: int = Field(42, description="random seed for reproducibility")
+    num_workers: int = Field(0, description="DataLoader num_workers (default: 0)")
     # Keep DataLoader workers alive across epochs (a throughput win). Default True preserves prior
     # behaviour; it is now a knob because worker RAM growth is the OOM lever (the numpy-native
     # hot path in base_dataset keeps persistent workers copy-on-write-clean — see
     # scripts/diagnostics/dataloader_rss_findings.md). Set False to fully reclaim worker RAM each
     # epoch on the tightest-RAM instances.
-    persistent_workers: bool = True
-    metric_of_interest: str = "miou"
-    early_stopping: bool = False
-    early_stopping_patience: int = 10
-    early_stopping_min_delta: float = 0.0
-    per_class_metrics: bool | None = None
-    dry_run: bool = False
-    auto_shutdown: bool = False
-    log_dir: str = "logs"
-    failure_report_path: str | None = None
+    persistent_workers: bool = Field(
+        True,
+        description=(
+            "Keep DataLoader workers alive across epochs (default: on). "
+            "--no-persistent-workers reclaims worker RAM every epoch (tightest-RAM instances)."
+        ),
+    )
+    metric_of_interest: str = Field(
+        "miou", description="metric used for checkpointing and early stopping"
+    )
+    early_stopping: bool = Field(
+        False, description="enable early stopping on validation metric_of_interest"
+    )
+    early_stopping_patience: int = Field(
+        10, description="epochs without improvement before early stopping"
+    )
+    early_stopping_min_delta: float = Field(
+        0.0, description="minimum improvement required to reset early stopping patience"
+    )
+    per_class_metrics: bool | None = Field(
+        None,
+        description=(
+            "log per-class f1/iou in addition to macro accuracy/miou. "
+            "Default: on for training_mode=standard, off for concept/concept-bottleneck "
+            "(taxonomic rank cardinality, e.g. genus, makes per-class series numerous)."
+        ),
+    )
+    dry_run: bool = Field(False, description="run one batch only (smoke test)")
+    auto_shutdown: bool = Field(
+        False, description="stop the SageMaker space after a clean training finish"
+    )
+    log_dir: str = Field("logs", description="directory for log files and PID file")
+    failure_report_path: str | None = Field(
+        None,
+        description=(
+            "optional parquet path for data-load failure report "
+            "(default: logs/data_load_failures_<timestamp>.parquet)"
+        ),
+    )
 
     @field_validator("metric_of_interest")
     @classmethod
@@ -158,20 +199,64 @@ class Overrides(BaseModel):
             _set_config_value(cfg, path, getattr(self, name))
         return cfg
 
+    @classmethod
+    def add_cli_arguments(cls, parser: argparse.ArgumentParser) -> None:
+        """Add one ``--flag`` per field to ``parser``, generated from the field itself.
+
+        Every flag has ``default=argparse.SUPPRESS``, so the parsed namespace holds only
+        what was typed and the defaults stay in this model. Bool fields take both
+        ``--flag`` and ``--no-flag``.
+        """
+        for name, info in cls.model_fields.items():
+            kwargs: dict[str, Any] = {
+                "dest": name,
+                "default": argparse.SUPPRESS,
+                "help": info.description,
+            }
+            kind = _cli_type(info.annotation)
+            if kind is bool:
+                kwargs["action"] = argparse.BooleanOptionalAction
+            else:
+                kwargs["type"] = kind
+            if name == "metric_of_interest":
+                kwargs["choices"] = sorted(SUPPORTED_METRIC_NAMES)
+            parser.add_argument(f"--{_hyphenate(name)}", **kwargs)
+
+    @classmethod
+    def from_namespace(cls, args: argparse.Namespace, base: Overrides | None = None) -> Overrides:
+        """Build overrides from the fields present on ``args``, layered over ``base``.
+
+        Attributes of ``args`` that are not override fields are ignored. Without a
+        ``base``, absent fields take the model defaults.
+        """
+        given = {k: v for k, v in vars(args).items() if k in cls.model_fields}
+        if base is None:
+            return cls(**given)
+        return cls.model_validate(base.model_copy(update=given).model_dump())
+
+
+_CONFIG_FILE_FIELDS = ("config_data", "config_model", "config_training", "config_logger")
+
 
 class ExperimentSpec(BaseModel):
     """The seg ``config:`` block of a run YAML — the validatable experiment identity.
 
-    Config-path defaults match ``scripts/sagemaker_train_entrypoint.py`` so validation
-    reflects what the entrypoint would actually run when a path is omitted.
+    The config-path defaults declared here are the only ones: ``scripts/train.py`` and
+    the SageMaker entrypoint both resolve an omitted path through this model.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    config_data: str = "configs/data_config.yaml"
-    config_model: str = "configs/model_config_cbm.yaml"
-    config_training: str = "configs/training_config_cbm.yaml"
-    config_logger: str = "configs/logger_config.yaml"
+    config_data: str = Field("configs/data_config.yaml", description="path to data config file")
+    config_model: str = Field(
+        "configs/model_config_cbm.yaml", description="path to model config file"
+    )
+    config_training: str = Field(
+        "configs/training_config_cbm.yaml", description="path to training config file"
+    )
+    config_logger: str = Field(
+        "configs/logger_config.yaml", description="path to logger config file"
+    )
     overrides: Overrides = Field(default_factory=Overrides)
 
     # Data-release + mapping identity. Optional and additive: existing run YAMLs pin the CoralNet
@@ -190,6 +275,32 @@ class ExperimentSpec(BaseModel):
             "logger": self.config_logger,
         }
 
+    @classmethod
+    def add_cli_arguments(cls, parser: argparse.ArgumentParser) -> None:
+        """Add the four ``--config-*`` flags, then every :class:`Overrides` flag."""
+        for name in _CONFIG_FILE_FIELDS:
+            parser.add_argument(
+                f"--{_hyphenate(name)}",
+                dest=name,
+                type=str,
+                default=argparse.SUPPRESS,
+                help=cls.model_fields[name].description,
+            )
+        Overrides.add_cli_arguments(parser)
+
+    @classmethod
+    def from_namespace(
+        cls, args: argparse.Namespace, base: ExperimentSpec | None = None
+    ) -> ExperimentSpec:
+        """Build a spec from the fields present on ``args``, layered over ``base``."""
+        given: dict[str, Any] = {k: v for k, v in vars(args).items() if k in _CONFIG_FILE_FIELDS}
+        given["overrides"] = Overrides.from_namespace(
+            args, base=base.overrides if base is not None else None
+        )
+        if base is None:
+            return cls(**given)
+        return cls.model_validate(base.model_copy(update=given).model_dump())
+
 
 @dataclass
 class ValidationReport:
@@ -207,50 +318,6 @@ class ValidationReport:
     @property
     def ok(self) -> bool:
         return not self.errors
-
-
-def _spec_from_args(args: argparse.Namespace) -> ExperimentSpec:
-    """Build an :class:`ExperimentSpec` from ``scripts/train.py`` argparse args.
-
-    Uses ``getattr`` defaults matching ``_build_parser`` so a partial ``Namespace``
-    (e.g. from a test) still resolves; the resulting spec drives the same config merge
-    the CLI always used.
-    """
-
-    def g(name: str, default: Any = None) -> Any:
-        return getattr(args, name, default)
-
-    overrides = Overrides(
-        run_name=g("run_name"),
-        experiment_name=g("experiment_name"),
-        model=g("model"),
-        model_checkpoint=g("model_checkpoint"),
-        epochs=g("epochs"),
-        batch_size=g("batch_size"),
-        lr=g("lr"),
-        iterations_per_train_epoch=g("iterations_per_train_epoch"),
-        iterations_per_val_epoch=g("iterations_per_val_epoch"),
-        log_epochs=g("log_epochs"),
-        seed=g("seed", 42),
-        num_workers=g("num_workers", 0),
-        persistent_workers=g("persistent_workers", True),
-        metric_of_interest=g("metric_of_interest", "miou"),
-        early_stopping=g("early_stopping", False),
-        early_stopping_patience=g("early_stopping_patience", 10),
-        early_stopping_min_delta=g("early_stopping_min_delta", 0.0),
-        per_class_metrics=g("per_class_metrics"),
-        dry_run=g("dry_run", False),
-        auto_shutdown=g("auto_shutdown", False),
-        log_dir=g("log_dir", "logs"),
-        failure_report_path=g("failure_report_path"),
-    )
-    return ExperimentSpec(
-        config_data=g("config_data", "configs/data_config.yaml"),
-        config_model=g("config_model", "configs/model_config_cbm.yaml"),
-        config_training=g("config_training", "configs/training_config_cbm.yaml"),
-        config_logger=g("config_logger", "configs/logger_config.yaml"),
-        overrides=overrides,
-    )
 
 
 def load_spec(run_yaml: str | os.PathLike[str]) -> ExperimentSpec:
@@ -301,11 +368,9 @@ class Experiment:
     def from_args(
         cls, args: argparse.Namespace, *, device: torch.device | None = None
     ) -> Experiment:
-        """CLI constructor.
-
-        Behaviorally identical to the legacy setup_config + override merge.
-        """
-        return cls.from_spec(_spec_from_args(args), device=device)
+        """CLI constructor: a spec from the flags present on ``args``, defaults from the
+        models."""
+        return cls.from_spec(ExperimentSpec.from_namespace(args), device=device)
 
     @classmethod
     def from_run_yaml(
