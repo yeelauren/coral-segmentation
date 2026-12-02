@@ -654,3 +654,23 @@ def test_main_reads_process_flags_from_override_defaults(tmp_path, monkeypatch) 
     train_script.main()
 
     assert seen == {"log_dir": Path("logs"), "ran": True}
+
+
+def test_main_reads_process_flags_from_run_yaml(tmp_path, monkeypatch) -> None:
+    """``--run-yaml`` overrides reach the process flags too, not only the training
+    config."""
+    run_yaml = tmp_path / "run.yaml"
+    run_yaml.write_text("config:\n  overrides:\n    log-dir: yaml_logs\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["train.py", "--run-yaml", str(run_yaml)])
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(
+        train_script, "_setup_logging", lambda log_dir: seen.setdefault("log_dir", log_dir)
+    )
+    monkeypatch.setattr(train_script, "_run_training", lambda args: seen.setdefault("ran", True))
+    monkeypatch.setattr(train_script.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(train_script.faulthandler, "enable", lambda: None)
+
+    train_script.main()
+
+    assert seen == {"log_dir": Path("yaml_logs"), "ran": True}

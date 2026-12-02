@@ -301,6 +301,17 @@ class ExperimentSpec(BaseModel):
             return cls(**given)
         return cls.model_validate(base.model_copy(update=given).model_dump())
 
+    @classmethod
+    def from_args(cls, args: argparse.Namespace) -> ExperimentSpec:
+        """The spec a parsed ``scripts/train.py`` command line describes.
+
+        ``--run-yaml`` (when given) supplies the base; flags present on ``args`` win
+        over it.
+        """
+        run_yaml = getattr(args, "run_yaml", None)
+        base = load_spec(run_yaml) if run_yaml else None
+        return cls.from_namespace(args, base=base)
+
 
 @dataclass
 class ValidationReport:
@@ -368,9 +379,9 @@ class Experiment:
     def from_args(
         cls, args: argparse.Namespace, *, device: torch.device | None = None
     ) -> Experiment:
-        """CLI constructor: a spec from the flags present on ``args``, defaults from the
-        models."""
-        return cls.from_spec(ExperimentSpec.from_namespace(args), device=device)
+        """CLI constructor: ``--run-yaml`` as the base (if given), explicit flags on top,
+        defaults from the models."""
+        return cls.from_spec(ExperimentSpec.from_args(args), device=device)
 
     @classmethod
     def from_run_yaml(

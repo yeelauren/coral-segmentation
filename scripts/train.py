@@ -204,9 +204,9 @@ def main() -> None:
 
     parser = _build_parser()
     args = parser.parse_args()
-    # The parser carries no defaults (they live in Overrides), so process flags are read from
-    # the resolved overrides, not from the namespace.
-    overrides = ExperimentSpec.from_namespace(args).overrides
+    # The parser carries no defaults (they live in Overrides, or come from --run-yaml), so
+    # process flags are read from the resolved overrides, not from the namespace.
+    overrides = ExperimentSpec.from_args(args).overrides
 
     log_dir = Path(overrides.log_dir)
     _setup_logging(log_dir)

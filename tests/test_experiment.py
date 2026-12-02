@@ -550,6 +550,16 @@ def test_from_run_yaml_loads_spec_and_applies_overrides(monkeypatch):
     assert exp.config.training.training_mode == "standard"
 
 
+def test_from_args_run_yaml_then_explicit_flags_win(monkeypatch):
+    monkeypatch.chdir(REPO)
+    args = argparse.Namespace(run_yaml="sagemaker/configs/focal/run.yaml", epochs=3)
+    exp = Experiment.from_args(args)
+    assert exp.config.training.epochs == 3  # flag beat the YAML's 200
+    assert exp.overrides.early_stopping is True  # YAML value kept
+    assert exp.overrides.early_stopping_patience == 20
+    assert exp.spec.config_training == "configs/training_config_dinov3_focal.yaml"
+
+
 def test_dataloader_timeout_can_be_configured_for_slow_s3_batches(monkeypatch):
     monkeypatch.setenv("MERMAIDSEG_DATALOADER_TIMEOUT_SECONDS", "600")
     experiment = Experiment(
