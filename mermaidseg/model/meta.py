@@ -1,6 +1,7 @@
 import logging
 import os
 import time
+from collections.abc import Mapping
 from typing import Any
 
 import albumentations as A
@@ -325,6 +326,34 @@ class MetaModel:
         self.warmup_scheduler.step()
         self._warmup_iters_completed += 1
 
+    def warmup_state_dict(self) -> dict[str, Any]:
+        """Return the LR-warmup progress to store in a resumable checkpoint."""
+        state: dict[str, Any] = {"iters_completed": self._warmup_iters_completed}
+        if self.warmup_scheduler is not None:
+            state["scheduler"] = self.warmup_scheduler.state_dict()
+        return state
+
+    def load_warmup_state_dict(self, state: Mapping[str, Any] | None) -> None:
+        """Restore LR-warmup progress after the optimizer state has been loaded.
+
+        Without this, a resumed run restarts warmup from step 0 on top of the restored
+        learning rate, and ``LinearLR`` multiplies that rate by ``1 / warmup_start_factor``
+        (100x at the default 0.01). A checkpoint written before warmup state was saved
+        (``state is None``) is treated as past warmup: the restored optimizer already
+        carries the learning rate it had reached.
+        """
+        if self.warmup_scheduler is None:
+            return
+        if state is None:
+            logger.warning(
+                "Checkpoint has no warmup state; treating LR warmup as complete on resume."
+            )
+            self._warmup_iters_completed = self.warmup_iters
+            return
+        self._warmup_iters_completed = int(state["iters_completed"])
+        if "scheduler" in state:
+            self.warmup_scheduler.load_state_dict(state["scheduler"])
+
     def _autocast(self) -> torch.autocast:
         return torch.autocast(
             device_type=self.amp_device_type, dtype=self.amp_dtype, enabled=self.use_amp
@@ -551,6 +580,9 @@ class MetaModel:
         apart (the structural cause of the historical ``val = 0.0`` bug).
         """
         train = role == "train"
+        # Set the mode here, not in callers: ``train_model`` switches to eval mode for
+        # validation, and without this every epoch after the first trained with dropout off.
+        self.model.train(train)
         if train and self.freeze_encoder and hasattr(self.model, "freeze_encoder"):
             self.model.freeze_encoder()
 
