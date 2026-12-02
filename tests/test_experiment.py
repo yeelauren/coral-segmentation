@@ -560,6 +560,19 @@ def test_from_args_run_yaml_then_explicit_flags_win(monkeypatch):
     assert exp.spec.config_training == "configs/training_config_dinov3_focal.yaml"
 
 
+def test_run_yaml_false_bool_override_is_applied(tmp_path, monkeypatch):
+    """A YAML ``false`` for a bool override survives ``--run-yaml`` (the argv round-trip
+    used to drop it for store_true flags)."""
+    monkeypatch.chdir(REPO)
+    run = _write(
+        tmp_path,
+        {"config": _config_block(overrides={"early-stopping": False, "persistent-workers": False})},
+    )
+    exp = Experiment.from_args(argparse.Namespace(run_yaml=str(run)))
+    assert exp.overrides.early_stopping is False
+    assert exp.overrides.persistent_workers is False
+
+
 def test_dataloader_timeout_can_be_configured_for_slow_s3_batches(monkeypatch):
     monkeypatch.setenv("MERMAIDSEG_DATALOADER_TIMEOUT_SECONDS", "600")
     experiment = Experiment(

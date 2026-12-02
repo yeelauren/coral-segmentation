@@ -1,13 +1,13 @@
 """In-container entrypoint for a mermaid-segmentation TrainingJob.
 
-Reads the run YAML from /opt/ml/input/data/config/, applies any top-level `env:` keys,
-then invokes the existing training pipeline (scripts/train.py) with the seg-specific
-`config:` block translated into CLI flags.
+Reads the run YAML from /opt/ml/input/data/config/, applies any `job.env` keys, then
+invokes the training pipeline as `scripts/train.py --run-yaml <path>`. The seg-specific
+`config:` block is not translated into CLI flags: train.py reads and validates it itself
+through the `ExperimentSpec` model.
 
 This is the **launcher-facing entrypoint** — the surface the launcher script names via
 CONTAINER_ENTRYPOINT_SCRIPT. The training pipeline itself stays in mermaidseg/ and
-scripts/train.py; this file is a thin adapter that bridges the run-YAML world to the
-existing CLI-driven entrypoint.
+scripts/train.py; this file is a thin adapter that finds the run YAML and hands it over.
 """
 
 from __future__ import annotations
@@ -22,11 +22,6 @@ import yaml
 
 log = logging.getLogger("seg_train_entrypoint")
 CONFIG_DIR = Path("/opt/ml/input/data/config")
-
-# BooleanOptionalAction flags in scripts/train.py that default to TRUE. For these, a YAML override
-# of ``false`` must be emitted as ``--no-<flag>``; omitting it would let the True default win.
-# Plain store_true flags (default false) are NOT listed — they have no ``--no-`` form.
-_NEGATABLE_BOOL_FLAGS = {"persistent-workers"}
 
 
 def _configure_logging():
@@ -73,40 +68,18 @@ def main():
     # opt-in via MERMAIDSEG_IMAGE_CACHE_DIR (e.g. local dev with ample disk); it is just not
     # switched on by default for SageMaker runs. See mermaidseg/datasets/utils.py get_image_s3.
 
-    # The seg-specific `config:` block names split-config paths (same as
-    # scripts/train.py) plus optional CLI overrides as a flat dict.
-    seg = data.get("config")
-    if seg is None:
+    # Only the presence of the seg-specific `config:` block is checked here. scripts/train.py
+    # reads the block itself (--run-yaml) and validates it through ExperimentSpec before it sets
+    # up logging or training. Doing that validation here would import torch into this process,
+    # which stays alive as the parent of the whole job.
+    if data.get("config") is None:
         raise SystemExit("Run YAML missing top-level `config:` block.")
-
-    config_flags = {
-        "config_data": seg.get("config_data", "configs/data_config.yaml"),
-        "config_model": seg.get("config_model", "configs/model_config_cbm.yaml"),
-        "config_training": seg.get("config_training", "configs/training_config_cbm.yaml"),
-        "config_logger": seg.get("config_logger", "configs/logger_config.yaml"),
-    }
-    overrides = seg.get("overrides", {})
 
     if os.getenv("SMOKE_TEST"):
         log.info("Smoke test OK — skipping train.py invocation")
         return
 
-    cmd = [sys.executable, "-u", "scripts/train.py"]
-    for flag, path in config_flags.items():
-        cmd += [f"--{flag.replace('_', '-')}", path]
-    for k, v in overrides.items():
-        # Boolean overrides map to a bare flag, not `--flag value` (which breaks store_true /
-        # BooleanOptionalAction args like --early-stopping / --per-class-metrics). true -> `--flag`.
-        # false -> omit for plain store_true flags (no `--no-` form; already default false), but for
-        # BooleanOptionalAction flags that default to TRUE (see _NEGATABLE_BOOL_FLAGS), false MUST be
-        # expressed as `--no-<flag>` or the default would silently win.
-        if isinstance(v, bool):
-            if v:
-                cmd += [f"--{k}"]
-            elif k in _NEGATABLE_BOOL_FLAGS:
-                cmd += [f"--no-{k}"]
-        else:
-            cmd += [f"--{k}", str(v)]
+    cmd = [sys.executable, "-u", "scripts/train.py", "--run-yaml", str(run_yaml)]
 
     log.info("Invoking: %s", " ".join(cmd))
     rc = subprocess.call(cmd)

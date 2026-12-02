@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from pydantic import ValidationError
 
 import mermaidseg.model.train as train_module
 import scripts.train as train_script
@@ -674,3 +675,23 @@ def test_main_reads_process_flags_from_run_yaml(tmp_path, monkeypatch) -> None:
     train_script.main()
 
     assert seen == {"log_dir": Path("yaml_logs"), "ran": True}
+
+
+def test_main_rejects_a_bad_run_yaml_before_training(tmp_path, monkeypatch) -> None:
+    """A mistyped override in the run YAML stops ``main`` before logging or training
+    start (this is the validation the SageMaker entrypoint relies on)."""
+    run_yaml = tmp_path / "run.yaml"
+    run_yaml.write_text("config:\n  overrides:\n    epoch: 3\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["train.py", "--run-yaml", str(run_yaml)])
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(
+        train_script, "_setup_logging", lambda log_dir: seen.setdefault("log_dir", log_dir)
+    )
+    monkeypatch.setattr(train_script, "_run_training", lambda args: seen.setdefault("ran", True))
+    monkeypatch.setattr(train_script.faulthandler, "enable", lambda: None)
+
+    with pytest.raises(ValidationError, match="epoch"):
+        train_script.main()
+
+    assert seen == {}

@@ -78,3 +78,66 @@ def test_raises_on_multiple_run_yamls(tmp_path, monkeypatch):
 
     with pytest.raises(SystemExit, match="Multiple candidate run YAMLs"):
         entrypoint._find_run_yaml()
+
+
+def _stub_train_call(monkeypatch) -> dict[str, list[str]]:
+    """Replace the ``scripts/train.py`` subprocess with a recorder that exits 0."""
+    seen: dict[str, list[str]] = {}
+
+    def fake_call(cmd: list[str]) -> int:
+        seen["cmd"] = cmd
+        return 0
+
+    monkeypatch.setattr(entrypoint.subprocess, "call", fake_call)
+    return seen
+
+
+def test_main_passes_run_yaml_path_to_train(tmp_path, monkeypatch):
+    """The entrypoint hands train.py the YAML path; it does not translate overrides to
+    flags, so a ``false`` bool can no longer be dropped on the way."""
+    (tmp_path / "run.yaml").write_text(
+        RUN_YAML_BODY + "  overrides:\n    early-stopping: false\n    persistent-workers: false\n"
+    )
+    monkeypatch.setattr(entrypoint, "CONFIG_DIR", tmp_path)
+    monkeypatch.delenv("SMOKE_TEST", raising=False)
+    seen = _stub_train_call(monkeypatch)
+
+    with pytest.raises(SystemExit) as e:
+        entrypoint.main()
+
+    assert e.value.code == 0
+    assert seen["cmd"][-2:] == ["--run-yaml", str(tmp_path / "run.yaml")]
+    assert not any(a.startswith("--no-") or a == "--early-stopping" for a in seen["cmd"])
+
+
+def test_main_rejects_a_missing_config_block_before_invoking_train(tmp_path, monkeypatch):
+    (tmp_path / "run.yaml").write_text("job:\n  name_prefix: test-run\n")
+    monkeypatch.setattr(entrypoint, "CONFIG_DIR", tmp_path)
+    monkeypatch.delenv("SMOKE_TEST", raising=False)
+    seen = _stub_train_call(monkeypatch)
+
+    with pytest.raises(SystemExit, match="missing top-level `config:` block"):
+        entrypoint.main()
+
+    assert "cmd" not in seen
+
+
+def test_main_does_not_load_the_experiment_module(tmp_path, monkeypatch):
+    """The entrypoint is the parent of the whole training job, so it must stay light:
+    importing ``mermaidseg.experiment`` here would hold torch in memory for the run.
+    ``scripts/train.py`` validates the ``config:`` block itself."""
+    (tmp_path / "run.yaml").write_text(RUN_YAML_BODY)
+    monkeypatch.setattr(entrypoint, "CONFIG_DIR", tmp_path)
+    monkeypatch.delenv("SMOKE_TEST", raising=False)
+    _stub_train_call(monkeypatch)
+    # A `None` entry makes any `import mermaidseg.experiment` raise ImportError.
+    monkeypatch.setitem(sys.modules, "mermaidseg.experiment", None)
+
+    with pytest.raises(SystemExit) as e:
+        entrypoint.main()
+
+    assert e.value.code == 0
+
+
+def test_entrypoint_has_no_flag_translation_table():
+    assert not hasattr(entrypoint, "_NEGATABLE_BOOL_FLAGS")
