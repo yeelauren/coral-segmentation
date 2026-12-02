@@ -1,0 +1,813 @@
+name,rank_guess,parent_name,root_category,status,depth
+Bare substrate,category,,Bare substrate,90,0
+Dead coral,species,Bare substrate,Bare substrate,90,1
+Recently dead coral,species,Bare substrate,Bare substrate,90,1
+Reef matrix,species,Bare substrate,Bare substrate,90,1
+Rock,genus_or_species,Bare substrate,Bare substrate,90,1
+Crustose coralline algae,category,,Crustose coralline algae,90,0
+Bleached crustose coralline algae,species,Crustose coralline algae,Crustose coralline algae,90,1
+Dead crustose coralline algae,species,Crustose coralline algae,Crustose coralline algae,90,1
+Lithothamnion,genus_or_species,Crustose coralline algae,Crustose coralline algae,90,1
+Mesophyllum,genus_or_species,Crustose coralline algae,Crustose coralline algae,90,1
+Neogoniolithon,genus_or_species,Crustose coralline algae,Crustose coralline algae,90,1
+Peyssonnelid algae,species,Crustose coralline algae,Crustose coralline algae,90,1
+Porolithon,genus,Crustose coralline algae,Crustose coralline algae,90,1
+Titanoderma,genus_or_species,Crustose coralline algae,Crustose coralline algae,90,1
+Porolithon antillarum,species,Porolithon,Crustose coralline algae,90,2
+Cyanobacteria,category,,Cyanobacteria,90,0
+Lyngbya,genus_or_species,Cyanobacteria,Cyanobacteria,90,1
+Microbial mats,species,Cyanobacteria,Cyanobacteria,90,1
+Schizothrix,genus_or_species,Cyanobacteria,Cyanobacteria,90,1
+Hard coral,category,,Hard coral,90,0
+Acroporidae,genus,Hard coral,Hard coral,90,1
+Agariciidae,genus,Hard coral,Hard coral,90,1
+Astrangiidae,genus,Hard coral,Hard coral,90,1
+Astrocoeniidae,genus,Hard coral,Hard coral,90,1
+Blastomussa,genus_or_species,Hard coral,Hard coral,90,1
+Bleached coral,species,Hard coral,Hard coral,90,1
+Caryophylliidae,genus,Hard coral,Hard coral,90,1
+Cladocoridae,genus,Hard coral,Hard coral,90,1
+Coscinaraeidae,genus,Hard coral,Hard coral,90,1
+Dendrophylliidae,genus,Hard coral,Hard coral,90,1
+Diploastraeidae,genus,Hard coral,Hard coral,90,1
+Euphylliidae,genus,Hard coral,Hard coral,90,1
+Faviidae,genus,Hard coral,Hard coral,90,1
+Juvenile coral,species,Hard coral,Hard coral,90,1
+Leptastrea,genus,Hard coral,Hard coral,90,1
+Meandrinidae,genus,Hard coral,Hard coral,90,1
+Merulinidae,genus,Hard coral,Hard coral,90,1
+Milleporidae,genus,Hard coral,Hard coral,90,1
+Montastraeidae,genus,Hard coral,Hard coral,90,1
+Mussidae,genus,Hard coral,Hard coral,90,1
+Oculinidae,genus,Hard coral,Hard coral,90,1
+Oulastrea,genus_or_species,Hard coral,Hard coral,90,1
+Pachyseris,genus_or_species,Hard coral,Hard coral,90,1
+Pectiniidae,genus,Hard coral,Hard coral,90,1
+Physogyra,genus_or_species,Hard coral,Hard coral,90,1
+Plerogyra,genus_or_species,Hard coral,Hard coral,90,1
+Plesiastrea,genus,Hard coral,Hard coral,90,1
+Plesiastreidae,genus_or_species,Hard coral,Hard coral,90,1
+Pocilloporidae,genus,Hard coral,Hard coral,90,1
+Poritidae,genus,Hard coral,Hard coral,90,1
+Psammocoridae,genus,Hard coral,Hard coral,90,1
+Rhizangiidae,genus,Hard coral,Hard coral,90,1
+Scleractinia,genus,Hard coral,Hard coral,90,1
+Siderastreidae,genus,Hard coral,Hard coral,90,1
+Stylasteridae,genus,Hard coral,Hard coral,90,1
+Tubiporidae,genus,Hard coral,Hard coral,90,1
+Acropora,genus,Acroporidae,Hard coral,90,2
+Agaricia,genus,Agariciidae,Hard coral,90,2
+Alveopora,genus,Acroporidae,Hard coral,90,2
+Anacropora,genus_or_species,Acroporidae,Hard coral,90,2
+Anomastraea,genus,Siderastreidae,Hard coral,90,2
+Astraeosmilia,genus,Merulinidae,Hard coral,90,2
+Astrangia,genus,Astrangiidae,Hard coral,90,2
+Astrea,genus,Merulinidae,Hard coral,90,2
+Astreopora,genus,Acroporidae,Hard coral,90,2
+Australogyra,genus_or_species,Merulinidae,Hard coral,90,2
+Australomussa,genus_or_species,Mussidae,Hard coral,90,2
+Balanophyllia,genus_or_species,Dendrophylliidae,Hard coral,90,2
+Balanophyllia (Balanophyllia) elegans,species,Dendrophylliidae,Hard coral,90,2
+Barabattoia,genus_or_species,Merulinidae,Hard coral,90,2
+Bernardpora,genus_or_species,Poritidae,Hard coral,90,2
+Boninastrea,genus_or_species,Merulinidae,Hard coral,90,2
+Caryophyllia,genus_or_species,Caryophylliidae,Hard coral,90,2
+Catalaphyllia,genus_or_species,Euphylliidae,Hard coral,90,2
+Caulastraea,genus_or_species,Merulinidae,Hard coral,90,2
+Cladocora,genus,Cladocoridae,Hard coral,90,2
+Cladopsammia,genus,Dendrophylliidae,Hard coral,90,2
+Coelastrea,genus,Merulinidae,Hard coral,90,2
+Coeloseris,genus,Agariciidae,Hard coral,90,2
+Colpophyllia,genus,Faviidae,Hard coral,90,2
+Coscinaraea,genus,Coscinaraeidae,Hard coral,90,2
+Craterastrea,genus_or_species,Coscinaraeidae,Hard coral,90,2
+Ctenella,genus_or_species,Euphylliidae,Hard coral,90,2
+Culicia tenella,species,Rhizangiidae,Hard coral,90,2
+Cyphastrea,genus,Merulinidae,Hard coral,90,2
+Dendrogyra,genus,Meandrinidae,Hard coral,90,2
+Dendrophyllia,genus_or_species,Dendrophylliidae,Hard coral,90,2
+Dichocoenia,genus,Meandrinidae,Hard coral,90,2
+Diploastrea,genus,Diploastraeidae,Hard coral,90,2
+Diploria,genus,Mussidae,Hard coral,90,2
+Dipsastraea,genus,Merulinidae,Hard coral,90,2
+Distichopora,genus_or_species,Stylasteridae,Hard coral,90,2
+Duncanopsammia,genus,Dendrophylliidae,Hard coral,90,2
+Echinopora,genus,Merulinidae,Hard coral,90,2
+Erythrastrea,genus_or_species,Faviidae,Hard coral,90,2
+Euphyllia,genus_or_species,Euphylliidae,Hard coral,90,2
+Eusmilia,genus,Meandrinidae,Hard coral,90,2
+Favia,genus,Faviidae,Hard coral,90,2
+Favites,genus,Merulinidae,Hard coral,90,2
+Fimbriaphyllia,genus_or_species,Euphylliidae,Hard coral,90,2
+Fungiidae,genus,Scleractinia,Hard coral,90,2
+Galaxea,genus,Euphylliidae,Hard coral,90,2
+Gardineroseris,genus,Agariciidae,Hard coral,90,2
+Goniastrea,genus,Merulinidae,Hard coral,90,2
+Goniopora,genus,Poritidae,Hard coral,90,2
+Gyrosmilia,genus_or_species,Meandrinidae,Hard coral,90,2
+Helioseris,genus,Agariciidae,Hard coral,90,2
+Heterocyathus,genus,Astrocoeniidae,Hard coral,90,2
+Heteropsammia,genus_or_species,Dendrophylliidae,Hard coral,90,2
+Horastrea,genus_or_species,Siderastreidae,Hard coral,90,2
+Hydnophora,genus,Merulinidae,Hard coral,90,2
+Hydnophyllia,genus_or_species,Mussidae,Hard coral,90,2
+Indophyllia,genus_or_species,Mussidae,Hard coral,90,2
+Isophyllia,genus,Mussidae,Hard coral,90,2
+Isopora,genus,Acroporidae,Hard coral,90,2
+Leptastrea purpurea,species,Leptastrea,Hard coral,90,2
+Leptastrea transversa,species,Leptastrea,Hard coral,90,2
+Leptoria,genus,Merulinidae,Hard coral,90,2
+Leptoseris,genus_or_species,Agariciidae,Hard coral,90,2
+Lobophylliidae,genus,Scleractinia,Hard coral,90,2
+Madracis,genus,Pocilloporidae,Hard coral,90,2
+Manicina,genus,Faviidae,Hard coral,90,2
+Meandrina,genus,Meandrinidae,Hard coral,90,2
+Merulina,genus,Merulinidae,Hard coral,90,2
+Millepora,genus,Milleporidae,Hard coral,90,2
+Montastraea,genus,Montastraeidae,Hard coral,90,2
+Montigyra,genus_or_species,Euphylliidae,Hard coral,90,2
+Montipora,genus,Acroporidae,Hard coral,90,2
+Mussa,genus,Faviidae,Hard coral,90,2
+Mycedium,genus,Merulinidae,Hard coral,90,2
+Mycetophyllia,genus,Mussidae,Hard coral,90,2
+Nemenzophyllia,genus_or_species,Euphylliidae,Hard coral,90,2
+Oculina,genus,Oculinidae,Hard coral,90,2
+Orbicella,genus,Oculinidae,Hard coral,90,2
+Oulophyllia,genus_or_species,Merulinidae,Hard coral,90,2
+Palauastrea,genus_or_species,Astrocoeniidae,Hard coral,90,2
+Paraclavarina,genus_or_species,Merulinidae,Hard coral,90,2
+Paracyathus,genus_or_species,Caryophylliidae,Hard coral,90,2
+Paragoniastrea,genus,Merulinidae,Hard coral,90,2
+Paramontastraea,genus,Merulinidae,Hard coral,90,2
+Parascolymia,genus_or_species,Mussidae,Hard coral,90,2
+Pavona,genus,Agariciidae,Hard coral,90,2
+Pectinia,genus_or_species,Merulinidae,Hard coral,90,2
+Physophyllia,genus_or_species,Pectiniidae,Hard coral,90,2
+Platygyra,genus,Merulinidae,Hard coral,90,2
+Plesiastrea versipora,species,Plesiastrea,Hard coral,90,2
+Pocillopora,genus,Pocilloporidae,Hard coral,90,2
+Porites,genus,Poritidae,Hard coral,90,2
+Psammocora,genus,Psammocoridae,Hard coral,90,2
+Pseudodiploria,genus,Mussidae,Hard coral,90,2
+Pseudosiderastrea,genus_or_species,Siderastreidae,Hard coral,90,2
+Rhizopsammia,genus_or_species,Dendrophylliidae,Hard coral,90,2
+Sclerophyllia,genus,Mussidae,Hard coral,90,2
+Scolymia,genus,Faviidae,Hard coral,90,2
+Seriatopora,genus,Pocilloporidae,Hard coral,90,2
+Siderastrea,genus,Rhizangiidae,Hard coral,90,2
+Simplastrea,genus_or_species,Euphylliidae,Hard coral,90,2
+Solenastrea,genus,Scleractinia,Hard coral,90,2
+Stephanocoenia intersepta,species,Astrocoeniidae,Hard coral,90,2
+Stylaraea,genus_or_species,Poritidae,Hard coral,90,2
+Stylaster,genus_or_species,Stylasteridae,Hard coral,90,2
+Stylocoeniella,genus_or_species,Astrocoeniidae,Hard coral,90,2
+Stylophora,genus,Pocilloporidae,Hard coral,90,2
+Symphyllia,genus_or_species,Mussidae,Hard coral,90,2
+Synarea,genus_or_species,Poritidae,Hard coral,90,2
+Trachyphyllia,genus_or_species,Merulinidae,Hard coral,90,2
+Tubastraea,genus,Dendrophylliidae,Hard coral,90,2
+Tubipora,genus,Tubiporidae,Hard coral,90,2
+Turbinaria-coral,genus,Dendrophylliidae,Hard coral,90,2
+Undaria,genus,Agariciidae,Hard coral,90,2
+Acanthastrea,genus,Lobophylliidae,Hard coral,90,3
+Acanthophyllia,genus_or_species,Lobophylliidae,Hard coral,90,3
+Acropora abrolhosensis,species,Acropora,Hard coral,90,3
+Acropora abrotanoides,species,Acropora,Hard coral,90,3
+Acropora aculeus,species,Acropora,Hard coral,90,3
+Acropora acuminata,species,Acropora,Hard coral,90,3
+Acropora anthocercis,species,Acropora,Hard coral,90,3
+Acropora arabensis,species,Acropora,Hard coral,90,3
+Acropora aspera,species,Acropora,Hard coral,90,3
+Acropora austera,species,Acropora,Hard coral,90,3
+Acropora cervicornis,species,Acropora,Hard coral,90,3
+Acropora clathrata,species,Acropora,Hard coral,90,3
+Acropora cytherea,species,Acropora,Hard coral,90,3
+Acropora divaricata,species,Acropora,Hard coral,90,3
+Acropora downingi,species,Acropora,Hard coral,90,3
+Acropora elseyi,species,Acropora,Hard coral,90,3
+Acropora florida,species,Acropora,Hard coral,90,3
+Acropora gemmifera,species,Acropora,Hard coral,90,3
+Acropora humilis,species,Acropora,Hard coral,90,3
+Acropora hyacinthus,species,Acropora,Hard coral,90,3
+Acropora loisetteae,species,Acropora,Hard coral,90,3
+Acropora loripes,species,Acropora,Hard coral,90,3
+Acropora millepora,species,Acropora,Hard coral,90,3
+Acropora monticulosa,species,Acropora,Hard coral,90,3
+Acropora muricata,species,Acropora,Hard coral,90,3
+Acropora nasuta,species,Acropora,Hard coral,90,3
+Acropora palmata,species,Acropora,Hard coral,90,3
+Acropora pharaonis,species,Acropora,Hard coral,90,3
+Acropora prolifera,species,Acropora,Hard coral,90,3
+Acropora samoensis,species,Acropora,Hard coral,90,3
+Acropora secale,species,Acropora,Hard coral,90,3
+Acropora spathulata,species,Acropora,Hard coral,90,3
+Acropora squarrosa,species,Acropora,Hard coral,90,3
+Acropora tenuis,species,Acropora,Hard coral,90,3
+Acropora tortuosa,species,Acropora,Hard coral,90,3
+Acropora valida,species,Acropora,Hard coral,90,3
+Agaricia agaricites,species,Agaricia,Hard coral,90,3
+Agaricia fragilis,species,Agaricia,Hard coral,90,3
+Agaricia grahamae,species,Agaricia,Hard coral,90,3
+Agaricia humilis,species,Agaricia,Hard coral,90,3
+Agaricia lamarcki,species,Agaricia,Hard coral,90,3
+Agaricia tenuifolia,species,Agaricia,Hard coral,90,3
+Agaricia undata,species,Agaricia,Hard coral,90,3
+Alveopora tizardi,species,Alveopora,Hard coral,90,3
+Anomastraea irregularis,species,Anomastraea,Hard coral,90,3
+Astraeosmilia maxima,species,Astraeosmilia,Hard coral,90,3
+Astrangia poculata,species,Astrangia,Hard coral,90,3
+Astrea annuligera,species,Astrea,Hard coral,90,3
+Astrea curta,species,Astrea,Hard coral,90,3
+Astreopora expansa,species,Astreopora,Hard coral,90,3
+Astreopora gracilis,species,Astreopora,Hard coral,90,3
+Astreopora incrustans,species,Astreopora,Hard coral,90,3
+Astreopora myriophthalma,species,Astreopora,Hard coral,90,3
+Astreopora ocellata,species,Astreopora,Hard coral,90,3
+Australophyllia,genus_or_species,Lobophylliidae,Hard coral,90,3
+Cantharellus,genus_or_species,Fungiidae,Hard coral,90,3
+Cladocora arbuscula,species,Cladocora,Hard coral,90,3
+Cladocora caespitosa,species,Cladocora,Hard coral,90,3
+Cladopsammia gracilis,species,Cladopsammia,Hard coral,90,3
+Coelastrea aspera,species,Coelastrea,Hard coral,90,3
+Coeloseris mayeri,species,Coeloseris,Hard coral,90,3
+Colpophyllia natans,species,Colpophyllia,Hard coral,90,3
+Coscinaraea monile,species,Coscinaraea,Hard coral,90,3
+Ctenactis,genus,Fungiidae,Hard coral,90,3
+Cycloseris,genus,Fungiidae,Hard coral,90,3
+Cynarina,genus_or_species,Lobophylliidae,Hard coral,90,3
+Cyphastrea agassizi,species,Cyphastrea,Hard coral,90,3
+Cyphastrea chalcidicum,species,Cyphastrea,Hard coral,90,3
+Cyphastrea microphthalma,species,Cyphastrea,Hard coral,90,3
+Cyphastrea ocellina,species,Cyphastrea,Hard coral,90,3
+Cyphastrea serailia,species,Cyphastrea,Hard coral,90,3
+Danafungia,genus_or_species,Fungiidae,Hard coral,90,3
+Dendrogyra cylindrus,species,Dendrogyra,Hard coral,90,3
+Diaseris,genus_or_species,Fungiidae,Hard coral,90,3
+Dichocoenia stellaris,species,Dichocoenia,Hard coral,90,3
+Dichocoenia stokesii,species,Dichocoenia,Hard coral,90,3
+Diploastrea heliopora,species,Diploastrea,Hard coral,90,3
+Diploria labyrinthiformis,species,Diploria,Hard coral,90,3
+Dipsastraea favus,species,Dipsastraea,Hard coral,90,3
+Dipsastraea matthaii,species,Dipsastraea,Hard coral,90,3
+Dipsastraea pallida,species,Dipsastraea,Hard coral,90,3
+Dipsastraea speciosa,species,Dipsastraea,Hard coral,90,3
+Dipsastraea veroni,species,Dipsastraea,Hard coral,90,3
+Duncanopsammia peltata,species,Duncanopsammia,Hard coral,90,3
+Echinomorpha,genus_or_species,Lobophylliidae,Hard coral,90,3
+Echinophyllia,genus,Lobophylliidae,Hard coral,90,3
+Echinopora lamellosa,species,Echinopora,Hard coral,90,3
+Echinopora mammiformis,species,Echinopora,Hard coral,90,3
+Eusmilia fastigiata,species,Eusmilia,Hard coral,90,3
+Favia fragum,species,Favia,Hard coral,90,3
+Favites abdita,species,Favites,Hard coral,90,3
+Favites acuticollis,species,Favites,Hard coral,90,3
+Favites chinensis,species,Favites,Hard coral,90,3
+Favites complanata,species,Favites,Hard coral,90,3
+Favites flexuosa,species,Favites,Hard coral,90,3
+Favites halicora,species,Favites,Hard coral,90,3
+Favites micropentagonus,species,Favites,Hard coral,90,3
+Favites pentagona,species,Favites,Hard coral,90,3
+Favites stylifera,species,Favites,Hard coral,90,3
+Favites valenciennesii,species,Favites,Hard coral,90,3
+Fungia,genus_or_species,Fungiidae,Hard coral,90,3
+Galaxea astreata,species,Galaxea,Hard coral,90,3
+Galaxea fascicularis,species,Galaxea,Hard coral,90,3
+Gardineroseris planulata,species,Gardineroseris,Hard coral,90,3
+Goniastrea retiformis,species,Goniastrea,Hard coral,90,3
+Goniastrea stelligera,species,Goniastrea,Hard coral,90,3
+Goniopora lobata,species,Goniopora,Hard coral,90,3
+Halomitra,genus_or_species,Fungiidae,Hard coral,90,3
+Heliofungia,genus_or_species,Fungiidae,Hard coral,90,3
+Helioseris cucullata,species,Helioseris,Hard coral,90,3
+Herpolitha,genus_or_species,Fungiidae,Hard coral,90,3
+Heterocyathus aequicostatus,species,Heterocyathus,Hard coral,90,3
+Homophyllia,genus_or_species,Lobophylliidae,Hard coral,90,3
+Hydnophora pilosa,species,Hydnophora,Hard coral,90,3
+Hydnophora rigida,species,Hydnophora,Hard coral,90,3
+Isophyllia rigida,species,Isophyllia,Hard coral,90,3
+Isophyllia sinuosa,species,Isophyllia,Hard coral,90,3
+Isopora brueggemanni,species,Isopora,Hard coral,90,3
+Isopora palifera,species,Isopora,Hard coral,90,3
+Leptoria phrygia,species,Leptoria,Hard coral,90,3
+Lithophyllon,genus_or_species,Fungiidae,Hard coral,90,3
+Lobactis,genus,Fungiidae,Hard coral,90,3
+Lobophyllia,genus,Lobophylliidae,Hard coral,90,3
+Madracis auretenra,species,Madracis,Hard coral,90,3
+Madracis carmabi,species,Madracis,Hard coral,90,3
+Madracis decactis,species,Madracis,Hard coral,90,3
+Madracis formosa,species,Madracis,Hard coral,90,3
+Madracis kirbyi,species,Madracis,Hard coral,90,3
+Madracis myriaster,species,Madracis,Hard coral,90,3
+Madracis pharensis,species,Madracis,Hard coral,90,3
+Madracis senaria,species,Madracis,Hard coral,90,3
+Manicina areolata,species,Manicina,Hard coral,90,3
+Meandrina danai,species,Meandrina,Hard coral,90,3
+Meandrina jacksoni,species,Meandrina,Hard coral,90,3
+Meandrina meandrites,species,Meandrina,Hard coral,90,3
+Merulina cylindrica,species,Merulina,Hard coral,90,3
+Merulina scabricula,species,Merulina,Hard coral,90,3
+Micromussa,genus_or_species,Lobophylliidae,Hard coral,90,3
+Millepora alcicornis,species,Millepora,Hard coral,90,3
+Millepora complanata,species,Millepora,Hard coral,90,3
+Millepora squarrosa,species,Millepora,Hard coral,90,3
+Millepora striata,species,Millepora,Hard coral,90,3
+Montastraea cavernosa,species,Montastraea,Hard coral,90,3
+Montipora aequituberculata,species,Montipora,Hard coral,90,3
+Montipora altasepta,species,Montipora,Hard coral,90,3
+Montipora australiensis,species,Montipora,Hard coral,90,3
+Montipora capitata,species,Montipora,Hard coral,90,3
+Montipora capricornis,species,Montipora,Hard coral,90,3
+Montipora corbettensis,species,Montipora,Hard coral,90,3
+Montipora danae,species,Montipora,Hard coral,90,3
+Montipora digitata,species,Montipora,Hard coral,90,3
+Montipora flabellata,species,Montipora,Hard coral,90,3
+Montipora foliosa,species,Montipora,Hard coral,90,3
+Montipora hoffmeisteri,species,Montipora,Hard coral,90,3
+Montipora informis,species,Montipora,Hard coral,90,3
+Montipora patula,species,Montipora,Hard coral,90,3
+Montipora peltiformis,species,Montipora,Hard coral,90,3
+Montipora spongiosa,species,Montipora,Hard coral,90,3
+Montipora spumosa,species,Montipora,Hard coral,90,3
+Montipora stellata,species,Montipora,Hard coral,90,3
+Montipora verrucosa,species,Montipora,Hard coral,90,3
+Moseleya,genus_or_species,Lobophylliidae,Hard coral,90,3
+Mussa angulosa,species,Mussa,Hard coral,90,3
+Mycedium robokaki,species,Mycedium,Hard coral,90,3
+Mycetophyllia aliciae,species,Mycetophyllia,Hard coral,90,3
+Mycetophyllia danaana,species,Mycetophyllia,Hard coral,90,3
+Mycetophyllia ferox,species,Mycetophyllia,Hard coral,90,3
+Mycetophyllia lamarckiana,species,Mycetophyllia,Hard coral,90,3
+Oculina arbuscula,species,Oculina,Hard coral,90,3
+Oculina diffusa,species,Oculina,Hard coral,90,3
+Oculina patagonica,species,Oculina,Hard coral,90,3
+Oculina varicosa,species,Oculina,Hard coral,90,3
+Orbicella annularis,species,Orbicella,Hard coral,90,3
+Orbicella faveolata,species,Orbicella,Hard coral,90,3
+Orbicella franksi,species,Orbicella,Hard coral,90,3
+Oxypora,genus,Lobophylliidae,Hard coral,90,3
+Paragoniastrea russelli,species,Paragoniastrea,Hard coral,90,3
+Paramontastraea peresi,species,Paramontastraea,Hard coral,90,3
+Pavona bipartita,species,Pavona,Hard coral,90,3
+Pavona cactus,species,Pavona,Hard coral,90,3
+Pavona clavus,species,Pavona,Hard coral,90,3
+Pavona decussata,species,Pavona,Hard coral,90,3
+Pavona duerdeni,species,Pavona,Hard coral,90,3
+Pavona explanulata,species,Pavona,Hard coral,90,3
+Pavona maldivensis,species,Pavona,Hard coral,90,3
+Pavona varians,species,Pavona,Hard coral,90,3
+Pavona venosa,species,Pavona,Hard coral,90,3
+Platygyra crosslandi,species,Platygyra,Hard coral,90,3
+Platygyra daedalea,species,Platygyra,Hard coral,90,3
+Platygyra lamellina,species,Platygyra,Hard coral,90,3
+Platygyra pini,species,Platygyra,Hard coral,90,3
+Platygyra sinensis,species,Platygyra,Hard coral,90,3
+Pleuractis,genus_or_species,Fungiidae,Hard coral,90,3
+Pocillopora aliciae,species,Pocillopora,Hard coral,90,3
+Pocillopora damicornis,species,Pocillopora,Hard coral,90,3
+Pocillopora grandis,species,Pocillopora,Hard coral,90,3
+Pocillopora ligulata,species,Pocillopora,Hard coral,90,3
+Pocillopora meandrina,species,Pocillopora,Hard coral,90,3
+Pocillopora verrucosa,species,Pocillopora,Hard coral,90,3
+Podabacia,genus_or_species,Fungiidae,Hard coral,90,3
+Polyphyllia,genus_or_species,Fungiidae,Hard coral,90,3
+Porites annae,species,Porites,Hard coral,90,3
+Porites astreoides,species,Porites,Hard coral,90,3
+Porites branneri,species,Porites,Hard coral,90,3
+Porites brighami,species,Porites,Hard coral,90,3
+Porites colonensis,species,Porites,Hard coral,90,3
+Porites compressa,species,Porites,Hard coral,90,3
+Porites cylindrica,species,Porites,Hard coral,90,3
+Porites densa,species,Porites,Hard coral,90,3
+Porites divaricata,species,Porites,Hard coral,90,3
+Porites evermanni,species,Porites,Hard coral,90,3
+Porites furcata,species,Porites,Hard coral,90,3
+Porites harrisoni,species,Porites,Hard coral,90,3
+Porites horizontalata,species,Porites,Hard coral,90,3
+Porites lichen,species,Porites,Hard coral,90,3
+Porites lobata,species,Porites,Hard coral,90,3
+Porites lutea,species,Porites,Hard coral,90,3
+Porites monticulosa,species,Porites,Hard coral,90,3
+Porites nodifera,species,Porites,Hard coral,90,3
+Porites porites,species,Porites,Hard coral,90,3
+Porites rus,species,Porites,Hard coral,90,3
+Porites superfusa,species,Porites,Hard coral,90,3
+Psammocora albopicta,species,Psammocora,Hard coral,90,3
+Psammocora columna,species,Psammocora,Hard coral,90,3
+Psammocora contigua,species,Psammocora,Hard coral,90,3
+Psammocora digitata,species,Psammocora,Hard coral,90,3
+Psammocora nierstraszi,species,Psammocora,Hard coral,90,3
+Psammocora profundacella,species,Psammocora,Hard coral,90,3
+Psammocora stellata,species,Psammocora,Hard coral,90,3
+Pseudodiploria clivosa,species,Pseudodiploria,Hard coral,90,3
+Pseudodiploria strigosa,species,Pseudodiploria,Hard coral,90,3
+Sandalolitha,genus,Fungiidae,Hard coral,90,3
+Sclerophyllia maxima,species,Sclerophyllia,Hard coral,90,3
+Scolymia cubensis,species,Scolymia,Hard coral,90,3
+Scolymia lacera,species,Scolymia,Hard coral,90,3
+Scolymia wellsii,species,Scolymia,Hard coral,90,3
+Seriatopora hystrix,species,Seriatopora,Hard coral,90,3
+Siderastrea radians,species,Siderastrea,Hard coral,90,3
+Siderastrea savignyana,species,Siderastrea,Hard coral,90,3
+Siderastrea siderea,species,Siderastrea,Hard coral,90,3
+Siderastrea stellata,species,Siderastrea,Hard coral,90,3
+Solenastrea bournoni,species,Solenastrea,Hard coral,90,3
+Solenastrea hyades,species,Solenastrea,Hard coral,90,3
+Stylophora pistillata,species,Stylophora,Hard coral,90,3
+Tubastraea coccinea,species,Tubastraea,Hard coral,90,3
+Tubastraea tagusensis,species,Tubastraea,Hard coral,90,3
+Tubipora musica,species,Tubipora,Hard coral,90,3
+Turbinaria mesenterina,species,Turbinaria-coral,Hard coral,90,3
+Turbinaria reniformis,species,Turbinaria-coral,Hard coral,90,3
+Turbinaria stellulata,species,Turbinaria-coral,Hard coral,90,3
+Undaria agaricites,species,Undaria,Hard coral,90,3
+Undaria humilis,species,Undaria,Hard coral,90,3
+Undaria tenuifolia,species,Undaria,Hard coral,90,3
+Zoopilus,genus_or_species,Fungiidae,Hard coral,90,3
+Acanthastrea echinata,species,Acanthastrea,Hard coral,90,4
+Acanthastrea hemprichii,species,Acanthastrea,Hard coral,90,4
+Ctenactis echinata,species,Ctenactis,Hard coral,90,4
+Cycloseris costulata,species,Cycloseris,Hard coral,90,4
+Cycloseris curvata,species,Cycloseris,Hard coral,90,4
+Cycloseris explanulata,species,Cycloseris,Hard coral,90,4
+Cycloseris fragilis,species,Cycloseris,Hard coral,90,4
+Cycloseris vaughani,species,Cycloseris,Hard coral,90,4
+Echinophyllia aspera,species,Echinophyllia,Hard coral,90,4
+Lobactis scutaria,species,Lobactis,Hard coral,90,4
+Lobophyllia agaricia,species,Lobophyllia,Hard coral,90,4
+Lobophyllia flabelliformis,species,Lobophyllia,Hard coral,90,4
+Lobophyllia hemprichii,species,Lobophyllia,Hard coral,90,4
+Lobophyllia radians,species,Lobophyllia,Hard coral,90,4
+Oxypora echinata,species,Oxypora,Hard coral,90,4
+Sandalolitha robusta,species,Sandalolitha,Hard coral,90,4
+Macroalgae,category,,Macroalgae,90,0
+Acanthophora,genus,Macroalgae,Macroalgae,90,1
+Acetabularia,genus_or_species,Macroalgae,Macroalgae,90,1
+Amansia,genus_or_species,Macroalgae,Macroalgae,90,1
+Amphiroa,genus_or_species,Macroalgae,Macroalgae,90,1
+Bonnemaisoniaceae,genus,Macroalgae,Macroalgae,90,1
+Boodlea,genus_or_species,Macroalgae,Macroalgae,90,1
+Bryopsis,genus_or_species,Macroalgae,Macroalgae,90,1
+Callithamniaceae,genus,Macroalgae,Macroalgae,90,1
+Caulerpa,genus,Macroalgae,Macroalgae,90,1
+Chlorodesmis,genus_or_species,Macroalgae,Macroalgae,90,1
+Chlorophyta,genus_or_species,Macroalgae,Macroalgae,90,1
+Chrysocystaceae,genus,Macroalgae,Macroalgae,90,1
+Chrysophyceae,genus_or_species,Macroalgae,Macroalgae,90,1
+Cladophora,genus_or_species,Macroalgae,Macroalgae,90,1
+Codium,genus,Macroalgae,Macroalgae,90,1
+Coelothrix,genus_or_species,Macroalgae,Macroalgae,90,1
+Colpomenia,genus_or_species,Macroalgae,Macroalgae,90,1
+Corallinaceae,genus,Macroalgae,Macroalgae,90,1
+Coralline algae,species,Macroalgae,Macroalgae,90,1
+Cryptonemia,genus_or_species,Macroalgae,Macroalgae,90,1
+Cystoseira,genus_or_species,Macroalgae,Macroalgae,90,1
+Derbesia,genus_or_species,Macroalgae,Macroalgae,90,1
+Dichotomosiphonaceae,genus,Macroalgae,Macroalgae,90,1
+Dictyosphaeria,genus_or_species,Macroalgae,Macroalgae,90,1
+Dictyotaceae,genus,Macroalgae,Macroalgae,90,1
+Eucheuma,genus_or_species,Macroalgae,Macroalgae,90,1
+Galaxaura,genus,Macroalgae,Macroalgae,90,1
+Galaxauraceae,genus_or_species,Macroalgae,Macroalgae,90,1
+Gelidiella,genus_or_species,Macroalgae,Macroalgae,90,1
+Gelidiopsis,genus_or_species,Macroalgae,Macroalgae,90,1
+Gelidium,genus_or_species,Macroalgae,Macroalgae,90,1
+Gracilaria,genus,Macroalgae,Macroalgae,90,1
+Green algae,species,Macroalgae,Macroalgae,90,1
+Halimedaceae,genus,Macroalgae,Macroalgae,90,1
+Halymenia,genus_or_species,Macroalgae,Macroalgae,90,1
+Hydroclathrus,genus_or_species,Macroalgae,Macroalgae,90,1
+Hypnea,genus,Macroalgae,Macroalgae,90,1
+Hypoglossum,genus_or_species,Macroalgae,Macroalgae,90,1
+Jania,genus_or_species,Macroalgae,Macroalgae,90,1
+Laminariaceae,genus,Macroalgae,Macroalgae,90,1
+Laurencia,genus_or_species,Macroalgae,Macroalgae,90,1
+Lessoniaceae,genus,Macroalgae,Macroalgae,90,1
+Liagora,genus_or_species,Macroalgae,Macroalgae,90,1
+Lobophora,genus,Macroalgae,Macroalgae,90,1
+Lomentariaceae,genus,Macroalgae,Macroalgae,90,1
+Martensia,genus_or_species,Macroalgae,Macroalgae,90,1
+Mastophora,genus_or_species,Macroalgae,Macroalgae,90,1
+Microdictyon,genus_or_species,Macroalgae,Macroalgae,90,1
+Neomeris,genus_or_species,Macroalgae,Macroalgae,90,1
+Nutrient indicator algae,species,Macroalgae,Macroalgae,90,1
+Padina,genus,Macroalgae,Macroalgae,90,1
+Palisada,genus_or_species,Macroalgae,Macroalgae,90,1
+Penicillus,genus_or_species,Macroalgae,Macroalgae,90,1
+Penicilus,genus_or_species,Macroalgae,Macroalgae,90,1
+Peyssonneliaceae,genus,Macroalgae,Macroalgae,90,1
+Phaeophyceae,genus_or_species,Macroalgae,Macroalgae,90,1
+Rhipocephalus,genus_or_species,Macroalgae,Macroalgae,90,1
+Rhodophyta,genus_or_species,Macroalgae,Macroalgae,90,1
+Sargassum,genus,Macroalgae,Macroalgae,90,1
+Stypopodium,genus_or_species,Macroalgae,Macroalgae,90,1
+Turbinaria-algae,genus,Macroalgae,Macroalgae,90,1
+Tydemania,genus_or_species,Macroalgae,Macroalgae,90,1
+Udotea,genus_or_species,Macroalgae,Macroalgae,90,1
+Ulva,genus_or_species,Macroalgae,Macroalgae,90,1
+Valonia,genus_or_species,Macroalgae,Macroalgae,90,1
+Ventricaria,genus_or_species,Macroalgae,Macroalgae,90,1
+Wrangelia,genus_or_species,Macroalgae,Macroalgae,90,1
+Zellera,genus_or_species,Macroalgae,Macroalgae,90,1
+Acanthophora spicifera,species,Acanthophora,Macroalgae,90,2
+Asparagopsis,genus,Bonnemaisoniaceae,Macroalgae,90,2
+Avrainvillea,genus_or_species,Dichotomosiphonaceae,Macroalgae,90,2
+Caulerpa parvula,species,Caulerpa,Macroalgae,90,2
+Caulerpa racemosa,species,Caulerpa,Macroalgae,90,2
+Ceratodictyon,genus_or_species,Lomentariaceae,Macroalgae,90,2
+Chrysocystis,genus,Chrysocystaceae,Macroalgae,90,2
+Codium fragile,species,Codium,Macroalgae,90,2
+Corallina,genus,Corallinaceae,Macroalgae,90,2
+Dictyopteris,genus_or_species,Dictyotaceae,Macroalgae,90,2
+Dictyota,genus_or_species,Dictyotaceae,Macroalgae,90,2
+Ecklonia,genus_or_species,Lessoniaceae,Macroalgae,90,2
+Galaxaura rugosa,species,Galaxaura,Macroalgae,90,2
+Gracilaria salicornia,species,Gracilaria,Macroalgae,90,2
+Halimeda,genus,Halimedaceae,Macroalgae,90,2
+Hypnea musciformis,species,Hypnea,Macroalgae,90,2
+Lobophora variegata,species,Lobophora,Macroalgae,90,2
+Macrocystis,genus,Laminariaceae,Macroalgae,90,2
+Padina antillarum,species,Padina,Macroalgae,90,2
+Padina boergesenii,species,Padina,Macroalgae,90,2
+Peyssonnelia,genus_or_species,Peyssonneliaceae,Macroalgae,90,2
+Ramicrusta,genus_or_species,Peyssonneliaceae,Macroalgae,90,2
+Rhipilia,genus_or_species,Halimedaceae,Macroalgae,90,2
+Sargassum fluitans,species,Sargassum,Macroalgae,90,2
+Sargassum hystrix,species,Sargassum,Macroalgae,90,2
+Spyridia,genus,Callithamniaceae,Macroalgae,90,2
+Turbinaria turbinata,species,Turbinaria-algae,Macroalgae,90,2
+Asparagopsis armata,species,Asparagopsis,Macroalgae,90,3
+Asparagopsis taxiformis,species,Asparagopsis,Macroalgae,90,3
+Chrysocystis fragilis,species,Chrysocystis,Macroalgae,90,3
+Corallina officinalis,species,Corallina,Macroalgae,90,3
+Halimeda copiosa,species,Halimeda,Macroalgae,90,3
+Halimeda discoidea,species,Halimeda,Macroalgae,90,3
+Halimeda opuntia,species,Halimeda,Macroalgae,90,3
+Macrocystis pyrifera,species,Macrocystis,Macroalgae,90,3
+Spyridia filamentosa,species,Spyridia,Macroalgae,90,3
+Other,category,,Other,90,0
+Obscured,genus_or_species,Other,Other,90,1
+Tape,genus_or_species,Other,Other,90,1
+Trash,genus,Other,Other,90,1
+Unknown,genus_or_species,Other,Other,90,1
+Fishing net,species,Trash,Other,90,2
+Tire,genus_or_species,Trash,Other,90,2
+plastic,genus_or_species,Trash,Other,90,2
+Other invertebrates,category,,Other invertebrates,90,0
+Acanthaster planci,species,Other invertebrates,Other invertebrates,90,1
+Anemone,genus,Other invertebrates,Other invertebrates,90,1
+Anthozoan,genus,Other invertebrates,Other invertebrates,90,1
+Antipatharia,genus,Other invertebrates,Other invertebrates,90,1
+Ascidian,genus,Other invertebrates,Other invertebrates,90,1
+Asteroidea,genus_or_species,Other invertebrates,Other invertebrates,90,1
+Bivalvia,genus_or_species,Other invertebrates,Other invertebrates,90,1
+Botryllus,genus_or_species,Other invertebrates,Other invertebrates,90,1
+Bryozoan,genus,Other invertebrates,Other invertebrates,90,1
+Clam,genus,Other invertebrates,Other invertebrates,90,1
+Corallimorpharia,genus,Other invertebrates,Other invertebrates,90,1
+Crinoid,genus,Other invertebrates,Other invertebrates,90,1
+Culcita novaeguineae,species,Other invertebrates,Other invertebrates,90,1
+Didemnum molle,species,Other invertebrates,Other invertebrates,90,1
+Foraminifera,genus_or_species,Other invertebrates,Other invertebrates,90,1
+Holothuria,genus_or_species,Other invertebrates,Other invertebrates,90,1
+Hydroid,genus,Other invertebrates,Other invertebrates,90,1
+Hydrozoa,genus,Other invertebrates,Other invertebrates,90,1
+Invertebrate,genus,Other invertebrates,Other invertebrates,90,1
+Linckia laevigata,species,Other invertebrates,Other invertebrates,90,1
+Linkia sea star,species,Other invertebrates,Other invertebrates,90,1
+Non-scleractinian,genus,Other invertebrates,Other invertebrates,90,1
+Nudibranch,genus_or_species,Other invertebrates,Other invertebrates,90,1
+Pinctada margaritifera,species,Other invertebrates,Other invertebrates,90,1
+Sabellidae,genus_or_species,Other invertebrates,Other invertebrates,90,1
+Sea cucumber,species,Other invertebrates,Other invertebrates,90,1
+Sea urchin,species,Other invertebrates,Other invertebrates,90,1
+Serpulidae,genus_or_species,Other invertebrates,Other invertebrates,90,1
+Sphenopidae,genus,Other invertebrates,Other invertebrates,90,1
+Sponge,genus,Other invertebrates,Other invertebrates,90,1
+Stichaster australis,species,Other invertebrates,Other invertebrates,90,1
+Styelidae,genus_or_species,Other invertebrates,Other invertebrates,90,1
+Tridacna,genus,Other invertebrates,Other invertebrates,90,1
+Tridacna giant clam,species,Other invertebrates,Other invertebrates,90,1
+Tunicate,genus,Other invertebrates,Other invertebrates,90,1
+"Worms, sabellid",genus_or_species,Other invertebrates,Other invertebrates,90,1
+"Worms, serpulid",genus_or_species,Other invertebrates,Other invertebrates,90,1
+Zoanthid,genus,Other invertebrates,Other invertebrates,90,1
+Aaptos,genus_or_species,Sponge,Other invertebrates,90,2
+Abyla,genus_or_species,Hydrozoa,Other invertebrates,90,2
+Actinaria,genus_or_species,Anemone,Other invertebrates,90,2
+Agelas,genus,Sponge,Other invertebrates,90,2
+Aglaophenia,genus_or_species,Hydroid,Other invertebrates,90,2
+Amphimedon,genus,Sponge,Other invertebrates,90,2
+Aplysinidae,genus,Sponge,Other invertebrates,90,2
+Atriolum,genus,Tunicate,Other invertebrates,90,2
+Bugulidae,genus,Bryozoan,Other invertebrates,90,2
+Callyspongia,genus,Sponge,Other invertebrates,90,2
+Chondrillidae,genus,Sponge,Other invertebrates,90,2
+Cirrhipathes,genus,Antipatharia,Other invertebrates,90,2
+Clathria,genus,Sponge,Other invertebrates,90,2
+Clionaidae,genus,Sponge,Other invertebrates,90,2
+Coralimorph,genus,Non-scleractinian,Other invertebrates,90,2
+Diadema,genus,Sea urchin,Other invertebrates,90,2
+Diplosoma virens,species,Ascidian,Other invertebrates,90,2
+Discosoma,genus,Corallimorpharia,Other invertebrates,90,2
+Dysideidae,genus,Sponge,Other invertebrates,90,2
+Echinometridae,genus,Sea urchin,Other invertebrates,90,2
+Echinothrix,genus_or_species,Sea urchin,Other invertebrates,90,2
+Euryspongia,genus_or_species,Sponge,Other invertebrates,90,2
+Heteractis,genus_or_species,Anemone,Other invertebrates,90,2
+Iotrochota,genus,Sponge,Other invertebrates,90,2
+Ircinia,genus,Sponge,Other invertebrates,90,2
+Mycalidae,genus,Sponge,Other invertebrates,90,2
+Neopetrosia chaliniformis,species,Sponge,Other invertebrates,90,2
+Niphates,genus,Sponge,Other invertebrates,90,2
+Pachyrhynchia,genus,Hydrozoa,Other invertebrates,90,2
+Palythoa,genus,Sphenopidae,Other invertebrates,90,2
+Paracorynactis hoplites,species,Corallimorpharia,Other invertebrates,90,2
+Petrosia,genus_or_species,Sponge,Other invertebrates,90,2
+Petrosiidae,genus,Sponge,Other invertebrates,90,2
+Phyllospongia,genus_or_species,Sponge,Other invertebrates,90,2
+Pinctada maxima,species,Clam,Other invertebrates,90,2
+Pinna,genus_or_species,Invertebrate,Other invertebrates,90,2
+Platyzoanthus mussoides,species,Corallimorpharia,Other invertebrates,90,2
+Porifera,genus,Sponge,Other invertebrates,90,2
+Radianthus magnifica,species,Anemone,Other invertebrates,90,2
+Radianthus malu,species,Anemone,Other invertebrates,90,2
+Raspailiidae,genus,Sponge,Other invertebrates,90,2
+Rhodactis,genus_or_species,Corallimorpharia,Other invertebrates,90,2
+Rhopalaea,genus_or_species,Tunicate,Other invertebrates,90,2
+Rhytisma,genus_or_species,Anthozoan,Other invertebrates,90,2
+Spirobranchus giganteus,species,Invertebrate,Other invertebrates,90,2
+Stephanometra indica,species,Crinoid,Other invertebrates,90,2
+Svenzea zeai,species,Sponge,Other invertebrates,90,2
+Tridacna gigas,species,Tridacna,Other invertebrates,90,2
+Tridacna maxima,species,Tridacna,Other invertebrates,90,2
+Tridacna squamosa,species,Tridacna,Other invertebrates,90,2
+Trididemnum solidum,species,Ascidian,Other invertebrates,90,2
+Xeniidae,genus,Anthozoan,Other invertebrates,90,2
+Zoanthidae,genus_or_species,Zoanthid,Other invertebrates,90,2
+Agelas cerebrum,species,Agelas,Other invertebrates,90,3
+Agelas clathrodes,species,Agelas,Other invertebrates,90,3
+Agelas conifera,species,Agelas,Other invertebrates,90,3
+Agelas tubulata,species,Agelas,Other invertebrates,90,3
+Aiolochroia,genus,Aplysinidae,Other invertebrates,90,3
+Amphimedon compressa,species,Amphimedon,Other invertebrates,90,3
+Amphimedon viridis,species,Amphimedon,Other invertebrates,90,3
+Aplysina,genus,Aplysinidae,Other invertebrates,90,3
+Atriolum robustum,species,Atriolum,Other invertebrates,90,3
+Bugula,genus_or_species,Bugulidae,Other invertebrates,90,3
+Callyspongia aculeata,species,Callyspongia,Other invertebrates,90,3
+Callyspongia plicifera,species,Callyspongia,Other invertebrates,90,3
+Callyspongia vaginalis,species,Callyspongia,Other invertebrates,90,3
+Chondrilla,genus,Chondrillidae,Other invertebrates,90,3
+Cirrhipathes spiralis,species,Cirrhipathes,Other invertebrates,90,3
+Clathria (Microciona),genus,Clathria,Other invertebrates,90,3
+Cliona,genus,Porifera,Other invertebrates,90,3
+Cliothosa,genus,Clionaidae,Other invertebrates,90,3
+Diadema antillarum,species,Diadema,Other invertebrates,90,3
+Diadema setosum,species,Diadema,Other invertebrates,90,3
+Discosomidae,genus_or_species,Discosoma,Other invertebrates,90,3
+Dysidea,genus_or_species,Dysideidae,Other invertebrates,90,3
+Echinometra,genus,Echinometridae,Other invertebrates,90,3
+Ectyoplasia,genus,Raspailiidae,Other invertebrates,90,3
+Heteroxenia,genus,Xeniidae,Other invertebrates,90,3
+Iotrochota birotulata,species,Iotrochota,Other invertebrates,90,3
+Ircinia felix,species,Ircinia,Other invertebrates,90,3
+Ircinia strobilina,species,Ircinia,Other invertebrates,90,3
+Mycale,genus,Mycalidae,Other invertebrates,90,3
+Neopetrosia,genus,Petrosiidae,Other invertebrates,90,3
+Niphates digitalis,species,Niphates,Other invertebrates,90,3
+Niphates erecta,species,Niphates,Other invertebrates,90,3
+Pachyrhynchia cuppressina,species,Pachyrhynchia,Other invertebrates,90,3
+Palythoa caesia,species,Palythoa,Other invertebrates,90,3
+Palythoa caribaeorum,species,Palythoa,Other invertebrates,90,3
+Palythoa heliodiscus,species,Palythoa,Other invertebrates,90,3
+Palythoa tuberculosa,species,Palythoa,Other invertebrates,90,3
+Ricordeidae,genus,Coralimorph,Other invertebrates,90,3
+Verongula rigida,species,Aplysinidae,Other invertebrates,90,3
+Xestospongia,genus,Petrosiidae,Other invertebrates,90,3
+Aiolochroia crassa,species,Aiolochroia,Other invertebrates,90,4
+Aplysina archeri,species,Aplysina,Other invertebrates,90,4
+Aplysina cauliformis,species,Aplysina,Other invertebrates,90,4
+Aplysina fistularis,species,Aplysina,Other invertebrates,90,4
+Aplysina fulva,species,Aplysina,Other invertebrates,90,4
+Chondrilla caribensis,species,Chondrilla,Other invertebrates,90,4
+Clathria (Microciona) mima,species,Clathria (Microciona),Other invertebrates,90,4
+Cliona caribbaea,species,Cliona,Other invertebrates,90,4
+Cliona delitrix,species,Cliona,Other invertebrates,90,4
+Cliona orientalis,species,Cliona,Other invertebrates,90,4
+Cliona tenuis,species,Cliona,Other invertebrates,90,4
+Cliona varians,species,Cliona,Other invertebrates,90,4
+Cliothosa delitrix,species,Cliothosa,Other invertebrates,90,4
+Echinometra mathaei,species,Echinometra,Other invertebrates,90,4
+Ectyoplasia ferox,species,Ectyoplasia,Other invertebrates,90,4
+Heteroxenia fuscescens,species,Heteroxenia,Other invertebrates,90,4
+Mycale laevis,species,Mycale,Other invertebrates,90,4
+Neopetrosia carbonaria,species,Neopetrosia,Other invertebrates,90,4
+Ricordea,genus,Ricordeidae,Other invertebrates,90,4
+Xestospongia muta,species,Xestospongia,Other invertebrates,90,4
+Ricordea florida,species,Ricordea,Other invertebrates,90,5
+Rubble,category,,Rubble,90,0
+Sand,category,,Sand,90,0
+Silt,genus_or_species,Sand,Sand,90,1
+Seagrass,category,,Seagrass,90,0
+Cymodoceaceae,genus,Seagrass,Seagrass,90,1
+Enhalus acoroides,species,Seagrass,Seagrass,90,1
+Hydrocharitaceae,genus,Seagrass,Seagrass,90,1
+Posidoniaceae,genus,Seagrass,Seagrass,90,1
+Ruppiaceae,genus,Seagrass,Seagrass,90,1
+Zosteraceae,genus,Seagrass,Seagrass,90,1
+Amphibolis,genus,Cymodoceaceae,Seagrass,90,2
+Cymodocea,genus,Cymodoceaceae,Seagrass,90,2
+Halodule,genus,Cymodoceaceae,Seagrass,90,2
+Halophila,genus,Hydrocharitaceae,Seagrass,90,2
+Oceana,genus,Cymodoceaceae,Seagrass,90,2
+Posidonia,genus_or_species,Posidoniaceae,Seagrass,90,2
+Ruppia,genus,Ruppiaceae,Seagrass,90,2
+Syringodium,genus,Cymodoceaceae,Seagrass,90,2
+Thalassia,genus,Hydrocharitaceae,Seagrass,90,2
+Thalassodendron,genus,Cymodoceaceae,Seagrass,90,2
+Zostera,genus,Zosteraceae,Seagrass,90,2
+Amphibolis antarctica,species,Amphibolis,Seagrass,90,3
+Cymodocea rotundata,species,Cymodocea,Seagrass,90,3
+Cymodocea serrulata,species,Cymodocea,Seagrass,90,3
+Halodule uninervis,species,Halodule,Seagrass,90,3
+Halodule wrightii,species,Halodule,Seagrass,90,3
+Halophila decipiens,species,Halophila,Seagrass,90,3
+Halophila hawaiiana,species,Halophila,Seagrass,90,3
+Halophila minor,species,Halophila,Seagrass,90,3
+Halophila ovalis,species,Halophila,Seagrass,90,3
+Halophila stipulacea,species,Halophila,Seagrass,90,3
+Oceana serrulata,species,Oceana,Seagrass,90,3
+Ruppia maritima,species,Ruppia,Seagrass,90,3
+Syringodium filiforme,species,Syringodium,Seagrass,90,3
+Syringodium isoetifolium,species,Syringodium,Seagrass,90,3
+Thalassia hemprichii,species,Thalassia,Seagrass,90,3
+Thalassia testudinum,species,Thalassia,Seagrass,90,3
+Thalassodendron ciliatum,species,Thalassodendron,Seagrass,90,3
+Zostera capricorni,species,Zostera,Seagrass,90,3
+Zostera tasmanica,species,Zostera,Seagrass,90,3
+Soft coral,category,,Soft coral,90,0
+Alcyonacea,genus_or_species,Soft coral,Soft coral,90,1
+Alcyoniidae,genus,Soft coral,Soft coral,90,1
+Anthelia,genus_or_species,Soft coral,Soft coral,90,1
+Anthothelidae,genus_or_species,Soft coral,Soft coral,90,1
+Bleached soft coral,species,Soft coral,Soft coral,90,1
+Briareum,genus_or_species,Soft coral,Soft coral,90,1
+Cespitularia,genus_or_species,Soft coral,Soft coral,90,1
+Chironephthya,genus_or_species,Soft coral,Soft coral,90,1
+Cladiella,genus_or_species,Soft coral,Soft coral,90,1
+Clavulariidae,genus,Soft coral,Soft coral,90,1
+Ellisellidae,genus,Soft coral,Soft coral,90,1
+Erythropodiidae,genus,Soft coral,Soft coral,90,1
+Euplexaura,genus_or_species,Soft coral,Soft coral,90,1
+Gorgonian,genus,Soft coral,Soft coral,90,1
+Gorgoniidae,genus,Soft coral,Soft coral,90,1
+Hydrocoral,genus_or_species,Soft coral,Soft coral,90,1
+Isididae,genus,Soft coral,Soft coral,90,1
+Lemnalia,genus_or_species,Soft coral,Soft coral,90,1
+Melithaea,genus_or_species,Soft coral,Soft coral,90,1
+Nephtheidae,genus,Soft coral,Soft coral,90,1
+Octocorallia,genus,Soft coral,Soft coral,90,1
+Sarcophytidae,genus,Soft coral,Soft coral,90,1
+Stichodactylidae,genus,Soft coral,Soft coral,90,1
+Subergorgiidae,genus,Soft coral,Soft coral,90,1
+Acanthogorgia,genus_or_species,Gorgonian,Soft coral,90,2
+Annella,genus_or_species,Subergorgiidae,Soft coral,90,2
+Carijoa,genus_or_species,Clavulariidae,Soft coral,90,2
+Clavularia,genus_or_species,Clavulariidae,Soft coral,90,2
+Dendronephthya,genus_or_species,Nephtheidae,Soft coral,90,2
+Dendronepthea,genus_or_species,Nephtheidae,Soft coral,90,2
+Dichotella,genus_or_species,Ellisellidae,Soft coral,90,2
+Ellisella,genus_or_species,Ellisellidae,Soft coral,90,2
+Erythropodium,genus,Erythropodiidae,Soft coral,90,2
+Gorgonia,genus,Gorgoniidae,Soft coral,90,2
+Helioporidae,genus,Octocorallia,Soft coral,90,2
+Isis,genus_or_species,Isididae,Soft coral,90,2
+Junceella,genus_or_species,Ellisellidae,Soft coral,90,2
+Litophyton,genus_or_species,Nephtheidae,Soft coral,90,2
+Lobophytum,genus_or_species,Alcyoniidae,Soft coral,90,2
+Nepthea,genus_or_species,Alcyoniidae,Soft coral,90,2
+Plexauridae,genus,Octocorallia,Soft coral,90,2
+Pseudopterogorgia,genus_or_species,Gorgonian,Soft coral,90,2
+Pterogorgiidae,genus,Gorgonian,Soft coral,90,2
+Rumphella,genus_or_species,Gorgonian,Soft coral,90,2
+Sarcophyton,genus_or_species,Alcyoniidae,Soft coral,90,2
+Scleronephthya,genus_or_species,Nephtheidae,Soft coral,90,2
+Sclerophytum,genus_or_species,Sarcophytidae,Soft coral,90,2
+Sinularia,genus_or_species,Alcyoniidae,Soft coral,90,2
+Stereonephthya,genus_or_species,Nephtheidae,Soft coral,90,2
+Stichodactyla,genus_or_species,Stichodactylidae,Soft coral,90,2
+Xenia,genus_or_species,Alcyoniidae,Soft coral,90,2
+Erythropodium caribaeorum,species,Erythropodium,Soft coral,90,3
+Eunicea,genus_or_species,Plexauridae,Soft coral,90,3
+Gorgonia ventalina,species,Gorgonia,Soft coral,90,3
+Heliopora,genus,Helioporidae,Soft coral,90,3
+Muricea,genus_or_species,Plexauridae,Soft coral,90,3
+Plexaura,genus_or_species,Plexauridae,Soft coral,90,3
+Pseudoplexaura,genus_or_species,Plexauridae,Soft coral,90,3
+Pterogorgia,genus_or_species,Pterogorgiidae,Soft coral,90,3
+Heliopora coerulea,species,Heliopora,Soft coral,90,4
+Turf algae,category,,Turf algae,90,0
+Algal assemblage,species,Turf algae,Turf algae,90,1
+Dead coral with algae,species,Turf algae,Turf algae,90,1
+Epilithic algal matrix,species,Turf algae,Turf algae,90,1
+Sediment-laden algal turf,genus_or_species,Turf algae,Turf algae,90,1

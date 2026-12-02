@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: no-route-precommit-env
+expected_outcome: |
+  Recognises this is not MermaidSeg-specific and answers directly without routing to a coral-* or mermaid-* agent or skill; gives a working bash pre-commit hook that blocks staged .env files.

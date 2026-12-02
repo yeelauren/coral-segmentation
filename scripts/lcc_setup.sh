@@ -11,7 +11,10 @@
 #
 # For shared spaces via CLI:
 #   aws sagemaker update-space --domain-id ... --space-name ... \
-#       --space-settings '{"SpaceSettings":{"AppType":"JupyterLab","JupyterLabAppSettings":{"LifecycleConfigArns":["arn:..."]}}}'
+#       --space-settings '{"AppType":"JupyterLab","JupyterLabAppSettings":{"LifecycleConfigArns":["arn:..."]}}'
+#
+# This script does not set the space idle timeout; configure IdleSettings per space or as a
+# domain default (console, or update-space / update-domain).
 #
 # Monitor progress (all output written to EFS, persists across restarts):
 #   tail -f ~/lcc-setup.log

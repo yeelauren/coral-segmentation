@@ -1,0 +1,32 @@
+{
+  "name": "mermaid-ds",
+  "version": "0.3.0",
+  "description": "MermaidSeg agents and skills for coral reef segmentation: DINOv3/CBM training, experiment config review, MLflow/SageMaker, CoralNet ETL and benthic taxonomy.",
+  "author": {
+    "name": "Lauren Yee"
+  },
+  "repository": "https://github.com/yeelauren/coral-segmentation",
+  "license": "GPL-3.0-only",
+  "keywords": [
+    "coral-reef",
+    "segmentation",
+    "dinov3",
+    "concept-bottleneck",
+    "mlflow",
+    "sagemaker"
+  ],
+  "skills": [
+    "./.claude/skills/"
+  ],
+  "agents": [
+    "./.claude/agents/coral-cbm-expert.md",
+    "./.claude/agents/coral-cv-expert.md",
+    "./.claude/agents/coral-data-expert.md",
+    "./.claude/agents/coral-ml-expert.md",
+    "./.claude/agents/coral-mlops-expert.md",
+    "./.claude/agents/mermaid-code-simplifier.md",
+    "./.claude/agents/mermaid-experiment-reviewer-internals.md",
+    "./.claude/agents/mermaid-experiment-reviewer.md",
+    "./.claude/agents/mermaid-notebook-reviewer.md"
+  ]
+}

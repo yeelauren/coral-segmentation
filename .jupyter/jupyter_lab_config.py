@@ -11,7 +11,7 @@ c.ServerApp.autosave_interval = 30  # noqa: F821 — Jupyter injects `c` at runt
 
 # Never cull idle kernels. Without this, JupyterLab can kill a kernel that
 # appears idle even while a background training loop is running in it.
-# SageMaker's space-level idle timeout (set in scripts/lcc_setup.sh) handles
-# instance shutdown independently of this setting.
+# SageMaker's space-level idle timeout (IdleSettings on the space or domain; not set by
+# scripts/lcc_setup.sh) handles instance shutdown independently of this setting.
 c.MappingKernelManager.cull_idle_timeout = 0  # noqa: F821
 c.MappingKernelManager.cull_connected = False  # noqa: F821

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: taxonomy-pocillopora-mapping
+expected_outcome: |
+  Routes to /coral-benthic-taxonomy. pocillopora damicornis (CoralNet 448) maps to the species and label_roll_up puts it in the Pocillopora class (id 56 in demo/id2label.json). The bleached Pocillopora labels present in the data (2074, 2036, 4521) are unmapped in configs/coralnet_to_mermaid_mapping.json, so they train as background/ignore. Answers from the repo snapshot and reports/coralnet_label_coverage.md, not a stale cached mapping.

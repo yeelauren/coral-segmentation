@@ -1,0 +1,79 @@
+id,label,mermaid_name,kind,parent,root_category
+0,ignore,,ignore,,
+1,acanthastrea,Acanthastrea,genus-or-attribute,Lobophylliidae,Hard coral
+2,acropora,Acropora,genus-or-attribute,Acroporidae,Hard coral
+3,agaricia agaricites,Agaricia agaricites,species,Agaricia,Hard coral
+4,algae covered substrate,,coralscapes-only,,
+5,alveopora,Alveopora,genus-or-attribute,Acroporidae,Hard coral
+6,astrea,Astrea,genus-or-attribute,Merulinidae,Hard coral
+7,astreopora,Astreopora,genus-or-attribute,Acroporidae,Hard coral
+8,background,,scene,,
+9,bare substrate,Bare substrate,root-category,,Bare substrate
+10,coscinaraea,Coscinaraea,genus-or-attribute,Coscinaraeidae,Hard coral
+11,crustose coralline algae,Crustose coralline algae,root-category,,Crustose coralline algae
+12,cyanobacteria,Cyanobacteria,root-category,,Cyanobacteria
+13,cyphastrea,Cyphastrea,genus-or-attribute,Merulinidae,Hard coral
+14,dark,,coralscapes-only,,
+15,dictyota,Dictyota,genus-or-attribute,Dictyotaceae,Macroalgae
+16,diploastrea,Diploastrea,genus-or-attribute,Diploastraeidae,Hard coral
+17,dipsastraea,Dipsastraea,genus-or-attribute,Merulinidae,Hard coral
+18,echinophyllia,Echinophyllia,genus-or-attribute,Lobophylliidae,Hard coral
+19,echinopora,Echinopora,genus-or-attribute,Merulinidae,Hard coral
+20,euphyllia,Euphyllia,genus-or-attribute,Euphylliidae,Hard coral
+21,favia,Favia,genus-or-attribute,Faviidae,Hard coral
+22,favites,Favites,genus-or-attribute,Merulinidae,Hard coral
+23,fungia,Fungia,genus-or-attribute,Fungiidae,Hard coral
+24,galaxea,Galaxea,genus-or-attribute,Euphylliidae,Hard coral
+25,gardineroseris,Gardineroseris,genus-or-attribute,Agariciidae,Hard coral
+26,goniastrea,Goniastrea,genus-or-attribute,Merulinidae,Hard coral
+27,goniopora,Goniopora,genus-or-attribute,Poritidae,Hard coral
+28,gorgonian,Gorgonian,genus-or-attribute,Soft coral,Soft coral
+29,halimeda,Halimeda,genus-or-attribute,Halimedaceae,Macroalgae
+30,hard coral,Hard coral,root-category,,Hard coral
+31,heliopora,Heliopora,genus-or-attribute,Helioporidae,Soft coral
+32,human,,coralscapes-only,,
+33,human-made structure,,coralscapes-only,,
+34,hydnophora,Hydnophora,genus-or-attribute,Merulinidae,Hard coral
+35,isopora,Isopora,genus-or-attribute,Acroporidae,Hard coral
+36,leptastrea,Leptastrea,genus-or-attribute,Hard coral,Hard coral
+37,leptoria,Leptoria,genus-or-attribute,Merulinidae,Hard coral
+38,leptoseris,Leptoseris,genus-or-attribute,Agariciidae,Hard coral
+39,lobophora,Lobophora,genus-or-attribute,Macroalgae,Macroalgae
+40,lobophyllia,Lobophyllia,genus-or-attribute,Lobophylliidae,Hard coral
+41,macroalgae,Macroalgae,root-category,,Macroalgae
+42,madracis,Madracis,genus-or-attribute,Pocilloporidae,Hard coral
+43,merulina,Merulina,genus-or-attribute,Merulinidae,Hard coral
+44,millepora,Millepora,genus-or-attribute,Milleporidae,Hard coral
+45,montastraea,Montastraea,genus-or-attribute,Montastraeidae,Hard coral
+46,montastraea cavernosa,Montastraea cavernosa,species,Montastraea,Hard coral
+47,montipora,Montipora,genus-or-attribute,Acroporidae,Hard coral
+48,mycedium,Mycedium,genus-or-attribute,Merulinidae,Hard coral
+49,orbicella annularis,Orbicella annularis,species,Orbicella,Hard coral
+50,orbicella faveolata,Orbicella faveolata,species,Orbicella,Hard coral
+51,pachyseris,Pachyseris,genus-or-attribute,Hard coral,Hard coral
+52,padina,Padina,genus-or-attribute,Macroalgae,Macroalgae
+53,pavona,Pavona,genus-or-attribute,Agariciidae,Hard coral
+54,pectinia,Pectinia,genus-or-attribute,Merulinidae,Hard coral
+55,platygyra,Platygyra,genus-or-attribute,Merulinidae,Hard coral
+56,pocillopora,Pocillopora,genus-or-attribute,Pocilloporidae,Hard coral
+57,porites,Porites,genus-or-attribute,Poritidae,Hard coral
+58,porites astreoides,Porites astreoides,species,Porites,Hard coral
+59,psammocora,Psammocora,genus-or-attribute,Psammocoridae,Hard coral
+60,rock,Rock,genus-or-attribute,Bare substrate,Bare substrate
+61,rubble,Rubble,root-category,,Rubble
+62,sand,Sand,root-category,,Sand
+63,sargassum,Sargassum,genus-or-attribute,Macroalgae,Macroalgae
+64,sea urchin,Sea urchin,species,Other invertebrates,Other invertebrates
+65,seagrass,Seagrass,root-category,,Seagrass
+66,seriatopora,Seriatopora,genus-or-attribute,Pocilloporidae,Hard coral
+67,siderastrea siderea,Siderastrea siderea,species,Siderastrea,Hard coral
+68,soft coral,Soft coral,root-category,,Soft coral
+69,sponge,Sponge,genus-or-attribute,Other invertebrates,Other invertebrates
+70,stylophora,Stylophora,genus-or-attribute,Pocilloporidae,Hard coral
+71,symphyllia,Symphyllia,genus-or-attribute,Mussidae,Hard coral
+72,transect tools,,coralscapes-only,,
+73,tridacna giant clam,Tridacna giant clam,species,Other invertebrates,Other invertebrates
+74,turbinaria-algae,Turbinaria-algae,compound-class,Macroalgae,Macroalgae
+75,turbinaria-coral,Turbinaria-coral,compound-class,Dendrophylliidae,Hard coral
+76,turf algae,Turf algae,root-category,,Turf algae
+77,zoanthid,Zoanthid,genus-or-attribute,Other invertebrates,Other invertebrates

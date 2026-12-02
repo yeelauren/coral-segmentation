@@ -222,7 +222,10 @@ __marimo__/
 # AI documentation
 .docs/
 
-.claude/
+# Local Claude Code state stays ignored; the shared project agents and skills are tracked.
+.claude/*
+!.claude/agents/
+!.claude/skills/
 
 .cursor/
 
