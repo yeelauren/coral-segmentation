@@ -40,6 +40,9 @@ export HF_HUB_OFFLINE=1   # DINOv3 backbone must already be in the Hugging Face 
 uv run python -m mermaidseg.experiment dry-run configs/runs/local_coralnet_lora_r8.yaml
 ```
 
+The same environment works for `scripts/diagnostics/profile_step.py
+configs/runs/local_coralnet_lora_r8.yaml`, which profiles a few training steps offline.
+
 `MERMAIDSEG_BENTHIC_HIERARCHY_PATH` makes `initialize_benthic_hierarchy` read the cached file
 instead of the MERMAID API; label roll-up and the hierarchy metrics need it. The data config
 is `configs/data_config_coralnet_local.yaml`; the training command and how to evaluate the
