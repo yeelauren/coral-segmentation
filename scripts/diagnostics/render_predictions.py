@@ -77,7 +77,7 @@ def comparability_key(run: dict[str, Any]) -> tuple:
     """What must match for runs to share one val set (the per-epoch sample size
     doesn't)."""
     a = run["args"]
-    split = a["val_fraction"] if a["val_mode"] == "images" else tuple(a["val_sources"])
+    split = a["val_fraction"] if a["val_mode"] != "source" else tuple(a["val_sources"])
     return (
         a["val_mode"],
         split,

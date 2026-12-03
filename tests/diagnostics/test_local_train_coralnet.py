@@ -243,3 +243,32 @@ def test_as_roots_accepts_old_single_root_runs():
     assert runner.as_roots("data/x") == [Path("data/x")]
     assert runner.as_roots(["data/x", Path("data/y")]) == [Path("data/x"), Path("data/y")]
     assert runner.build_parser().parse_args(["--root", "a", "b"]).root == [Path("a"), Path("b")]
+
+
+def test_source_fraction_holdout_keeps_whole_sources_apart(tmp_path):
+    from mermaidseg.datasets.coralnet_local.coralnet_local_dataset import select_holdout_sources
+
+    sizes = {10: 6, 20: 1, 30: 2, 40: 1}
+    for i, (source_id, n) in enumerate(sizes.items()):
+        _write_root(tmp_path / f"r{i}", source_id, list(range(source_id, source_id + n)), 0)
+    roots = [tmp_path / f"r{i}" for i in range(len(sizes))]
+    split = {
+        role: runner.build_split(roots, role, None, None, "source-fraction", [], 0.3, None, seed=3)
+        for role in ("train", "val")
+    }
+    val_sources = set(split["val"].df_images["source_id"])
+    train_sources = set(split["train"].df_images["source_id"])
+    assert val_sources and not val_sources & train_sources
+    assert val_sources | train_sources == set(sizes)
+    # Same choice as stable's CoralNetLocalDataset for this manifest and seed.
+    import pandas as pd
+
+    assert val_sources == select_holdout_sources(pd.Series(sizes), 0.3, 3)
+
+
+def test_local_dataset_rejects_two_holdouts(tmp_path):
+    _write_root(tmp_path / "a", 10, [1, 2], colour=0)
+    with pytest.raises(ValueError, match="not both"):
+        runner.LocalCoralNetDataset(
+            root=tmp_path / "a", image_holdout=("val", 0.5), source_holdout=("val", 0.5)
+        )

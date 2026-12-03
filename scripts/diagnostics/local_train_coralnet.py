@@ -14,6 +14,9 @@ Two val modes:
   the configured val holdout), so val images come from sources the model never trains on.
 - ``--val-mode images``: hold out ``--val-fraction`` of the images of *every* source (seeded,
   at least one per source with 2+ images), so train and val share reefs but not images.
+- ``--val-mode source-fraction``: hold out whole sources covering about ``--val-fraction`` of
+  all images, chosen by ``--seed`` (stable's ``select_holdout_sources``), so no reef is in both
+  splits. Use this with several ``--root`` dirs, where ``source`` holds out one subset reef.
 
 Smoke run (minutes on an Apple-silicon laptop)::
 
@@ -47,6 +50,7 @@ from mermaidseg.dataset_reconciliation import (
     prepare_splits_for_registry,
 )
 from mermaidseg.datasets.coralnet.coralnet_dataset import CoralNetDataset
+from mermaidseg.datasets.coralnet_local.coralnet_local_dataset import select_holdout_sources
 from mermaidseg.io import setup_config
 from mermaidseg.model.eval import Evaluator
 from mermaidseg.model.hierarchy_loss import (
@@ -76,8 +80,9 @@ class LocalCoralNetDataset(CoralNetDataset):
     dataset. A source must live under exactly one root, so each image has one path.
 
     ``image_holdout=(role, fraction)`` keeps only the ``role`` ("train" or "val") side
-    of a per-source image holdout (see :func:`holdout_image_keys`). ``max_images`` keeps
-    a seeded random sample of whole images (all their points), drawn after the source
+    of a per-source image holdout (see :func:`holdout_image_keys`); ``source_holdout`` does
+    the same for a whole-source holdout (see :func:`select_holdout_sources`). ``max_images``
+    keeps a seeded random sample of whole images (all their points), drawn after the source
     whitelist/blacklist and holdout are applied.
     """
 
@@ -87,12 +92,16 @@ class LocalCoralNetDataset(CoralNetDataset):
         max_images: int | None = None,
         seed: int = 0,
         image_holdout: tuple[str, float] | None = None,
+        source_holdout: tuple[str, float] | None = None,
         **kwargs: Any,
     ) -> None:
+        if image_holdout is not None and source_holdout is not None:
+            raise ValueError("Use image_holdout or source_holdout, not both.")
         self.roots = as_roots(root)
         self.max_images = max_images
         self.seed = seed
         self.image_holdout = image_holdout
+        self.source_holdout = source_holdout
         self._source_root: dict[int, Path] = {}
         manifests = ", ".join(str(r / MANIFEST_NAME) for r in self.roots)
         super().__init__(annotations_path=manifests, **kwargs)
@@ -121,6 +130,14 @@ class LocalCoralNetDataset(CoralNetDataset):
             in_val = _key_index(df_annotations).isin(
                 _key_index(holdout_image_keys(df_images, fraction, self.seed))
             )
+            df_annotations = df_annotations[in_val == (role == "val")].reset_index(drop=True)
+            df_images = self._derive_df_images_from_annotations(df_annotations)
+        if self.source_holdout is not None:
+            role, fraction = self.source_holdout
+            held_out = select_holdout_sources(
+                df_images.groupby("source_id").size(), fraction, self.seed
+            )
+            in_val = df_annotations["source_id"].isin(held_out)
             df_annotations = df_annotations[in_val == (role == "val")].reset_index(drop=True)
             df_images = self._derive_df_images_from_annotations(df_annotations)
         keep_sources = self.whitelist_sources or None
@@ -183,6 +200,8 @@ def build_split(
 ) -> LocalCoralNetDataset:
     if val_mode == "images":
         split_kwargs: dict[str, Any] = {"image_holdout": (split, val_fraction)}
+    elif val_mode == "source-fraction":
+        split_kwargs = {"source_holdout": (split, val_fraction)}
     elif split == "val":
         split_kwargs = {"whitelist_sources": val_sources}
     else:
@@ -538,12 +557,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--config-training", default="configs/training_config_dinov3_linear.yaml")
     ap.add_argument("--config-model", default="configs/model_config_dinov3_base.yaml")
     ap.add_argument("--config-logger", default="configs/logger_config.yaml")
-    ap.add_argument("--val-mode", choices=["source", "images"], default="source")
+    ap.add_argument("--val-mode", choices=["source", "images", "source-fraction"], default="source")
     ap.add_argument(
         "--val-sources", type=int, nargs="+", default=[5086], help="--val-mode source only"
     )
     ap.add_argument(
-        "--val-fraction", type=float, default=0.15, help="--val-mode images: per-source share"
+        "--val-fraction",
+        type=float,
+        default=0.15,
+        help="--val-mode images: per-source share; source-fraction: share of all images",
     )
     ap.add_argument("--max-train-images", type=int, default=None)
     ap.add_argument("--max-val-images", type=int, default=None)
