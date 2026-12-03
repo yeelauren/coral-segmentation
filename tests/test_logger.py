@@ -165,22 +165,10 @@ class TestLoggerInit:
         assert tags["model_type"] == "FakeMetaModel"
         assert tags["framework"] == "pytorch"
 
-    def test_save_local_checkpoints_mirrors_deprecated_alias(
-        self, tmp_mlflow_uri, make_config, fake_meta_model
-    ):
+    def test_save_local_checkpoints_from_config(self, tmp_mlflow_uri, make_config, fake_meta_model):
         config = make_config(logger={"save_local_checkpoints": False})
         lgr = Logger(config=config, meta_model=fake_meta_model)
         assert lgr.save_local_checkpoints is False
-        assert lgr.save_local_models is False
-
-    def test_save_local_models_alias_sets_checkpoint_flag(
-        self, tmp_mlflow_uri, make_config, fake_meta_model
-    ):
-        config = make_config(logger={"save_local_checkpoints": None, "save_local_models": False})
-        with pytest.deprecated_call(match="save_local_models is deprecated"):
-            lgr = Logger(config=config, meta_model=fake_meta_model)
-        assert lgr.save_local_checkpoints is False
-        assert lgr.save_local_models is False
 
     @pytest.mark.parametrize(
         "logger_override",

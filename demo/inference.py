@@ -275,10 +275,3 @@ def resolve_checkpoint(explicit: str | None = None) -> str:
     from huggingface_hub import hf_hub_download
 
     return hf_hub_download(repo_id=repo_id, filename=filename, token=os.environ.get("HF_TOKEN"))
-
-
-def resolve_paths() -> tuple[str, str, str]:
-    """Resolve checkpoint, model config, and taxonomy CSV from env vars or defaults."""
-    model_config = os.environ.get("DEMO_MODEL_CONFIG", default_model_config())
-    taxonomy_csv = os.environ.get("DEMO_TAXONOMY_CSV", default_taxonomy_csv())
-    return resolve_checkpoint(), model_config, taxonomy_csv

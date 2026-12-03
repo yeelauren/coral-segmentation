@@ -448,19 +448,33 @@ class Experiment:
             source_to_morphology_lookup=source_to_morphology,
         )
 
-    def evaluator(self) -> Evaluator:
-        """Construct the stock :class:`Evaluator` (per-class default keyed off
-        training_mode)."""
+    def evaluator(
+        self,
+        *,
+        per_class_metrics: bool | None = None,
+        hierarchy_metrics: bool | None = None,
+    ) -> Evaluator:
+        """Construct the stock :class:`Evaluator`.
+
+        Args:
+            per_class_metrics: Accumulate ``f1_per_class`` / ``iou_per_class``. ``None``
+                uses the ``per_class_metrics`` override, else on for standard mode only.
+            hierarchy_metrics: Accumulate ``mean_tree_distance`` / ``ancestor_accuracy``.
+                ``None`` turns them on only for a taxonomical loss. Force ``True`` to
+                compare models trained with different losses on the same metrics.
+        """
         cfg = self.config
         registry = self.registry
-        per_class_metrics = self.overrides.per_class_metrics
+        if per_class_metrics is None:
+            per_class_metrics = self.overrides.per_class_metrics
         if per_class_metrics is None:
             # On for standard segmentation; off for concept/concept-bottleneck, where taxonomic
             # ranks carry many values and would flood MLflow's metric list by default.
             per_class_metrics = cfg.training.training_mode == "standard"
         loss_cfg = cfg.training.get("loss") or {}
         loss_type = loss_cfg.get("type")
-        hierarchy_metrics = loss_type in ("TaxonomicalLoss", "DualTaxonomicalLoss")
+        if hierarchy_metrics is None:
+            hierarchy_metrics = loss_type in ("TaxonomicalLoss", "DualTaxonomicalLoss")
         distance_matrix = None
         level_remaps = None
         if hierarchy_metrics:

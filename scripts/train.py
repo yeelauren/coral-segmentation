@@ -1,6 +1,6 @@
 """Background-safe training entry point.
 
-Mirrors the logic in nbs/Base_Pipeline.ipynb as a CLI script. Run via uv so
+Builds the run through ``mermaidseg.experiment.Experiment``. Run via uv so
 it uses the locked project venv. Cell outputs freeze when the browser
 disconnects — this script writes structured logs to a file so progress is
 always captured.

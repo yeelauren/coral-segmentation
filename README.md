@@ -40,7 +40,7 @@ uv sync
 ```bash
 uv sync --extra all          # everything: training + sagemaker + coralnet + notebooks + demo
 uv sync --extra training     # mlflow, torchmetrics, wandb (training + eval)
-uv sync --extra coralnet     # ibis/duckdb + bs4/selenium (CoralNet ETL + scraper)
+uv sync --extra coralnet     # ibis/duckdb + bs4 (CoralNet ETL + scraper)
 uv sync --extra sagemaker    # SageMaker job launcher (scripts/launch_*.py)
 uv sync --extra notebooks    # Jupyter, matplotlib, seaborn, hvplot, great-tables
 uv sync --extra demo         # Gradio demo
@@ -111,7 +111,7 @@ plt.show()
 ```
 
 ### Segmentation Models
-To train segmentation models using a specified config file one can use the `nbs/Base_Pipeline.ipynb` or `nbs/Concept_Bottleneck_Pipeline.ipynb` notebooks.
+To train segmentation models from the split configs, use `scripts/train.py` (`--dry-run` builds the run and pulls one batch without training). `nbs/Concept_Bottleneck_Pipeline.ipynb` steps through concept bottleneck training interactively.
 
 To evaluate any trained segmentation model, you can use the notebook `nbs/Model_Evaluation.ipynb` which contains both quantitative performance analyses through dataset level performance metrics and qualitative analyses by visualizing model results and corresponding class probabilities.
 

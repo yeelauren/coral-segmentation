@@ -7,6 +7,8 @@ precomputed ``(N+1, C)`` float tensor (with row 0 as the all-zeros background ro
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -100,11 +102,24 @@ def normalize_benthic_hierarchy(
 def initialize_benthic_hierarchy(
     hierarchy_json_url: str = "https://api.datamermaid.org/v1/benthicattributes/",
 ) -> dict[str, str | None]:
-    """Fetch and build a benthic-attribute name -> parent-name hierarchy.
+    """Fetch and build a lowercase benthic-attribute name -> parent-name hierarchy.
 
-    See the original implementation in ``mermaidseg.datasets.concepts`` (now moved here) for full
-    docstring.
+    Reads the paginated MERMAID ``benthicattributes`` API. When
+    ``$MERMAIDSEG_BENTHIC_HIERARCHY_PATH`` names a JSON file holding a name -> parent-name
+    dict (e.g. the cached ``benthic_hierarchy.json`` shipped with the local CoralNet subset),
+    that file is used instead of the API (and of ``hierarchy_json_url``), so offline runs
+    need no network.
     """
+    cached = os.getenv("MERMAIDSEG_BENTHIC_HIERARCHY_PATH")
+    if cached:
+        hierarchy = json.loads(Path(cached).read_text())
+        if not isinstance(hierarchy, dict):
+            raise ValueError(
+                f"MERMAIDSEG_BENTHIC_HIERARCHY_PATH={cached} must hold a JSON object "
+                f"(name -> parent name), not {type(hierarchy).__name__}"
+            )
+        return normalize_benthic_hierarchy(hierarchy)
+
     response = requests.get(hierarchy_json_url, timeout=30)
     response.raise_for_status()
     data = response.json()
@@ -129,31 +144,6 @@ def initialize_benthic_hierarchy(
             for node_id, parent_id in hierarchy_id_dict.items()
         }
     )
-
-
-def get_hierarchy_level(
-    concept_list: list[str], hierarchy_dict: dict[str, str]
-) -> dict[str, int | None]:
-    """Determine the hierarchy level for each concept in a list."""
-    levels: dict[str, int | None] = {}
-    for col in concept_list:
-        level: int | None = 0
-        current = col
-        visited = {current}
-        while True:
-            parent = hierarchy_dict.get(current)
-            if parent is None:
-                break
-            if parent in visited:
-                level = None
-                break
-            level += 1
-            visited.add(parent)
-            if parent not in hierarchy_dict:
-                break
-            current = parent
-        levels[col] = level
-    return levels
 
 
 def generate_hierarchy_path(label: str, hierarchy_dict: dict[str, str]) -> list[str]:
@@ -224,31 +214,6 @@ def generate_binary_concept_id_mapping(
     ):
         return {"not_given": 0, False: 1, "FALSE": 1, True: 2, "TRUE": 2}
     return None
-
-
-def initialize_taxonomic_concept_mapping(
-    df_mapping: pd.DataFrame, num_global_source: int
-) -> tuple[torch.Tensor, dict[str, dict]]:
-    """Initialize taxonomic concept mapping by generating a mapping from source labels to taxonomic
-    concepts and a dictionary of names to ID mappings for each taxonomic rank."""
-    df_mapping_taxonomic = df_mapping[
-        ["global_id", "source_label_class_name", "source_dataset_source"]
-    ].copy()
-    taxonomic_name2id = {}
-    for col in TAXONOMIC_CONCEPTS:
-        taxonomic_name2id[col] = generate_taxonomic_id_mapping(df_mapping, col)
-        df_mapping_taxonomic[col] = (
-            df_mapping[col].map(taxonomic_name2id[col]).fillna(0).astype(int)
-        )
-    df_mapping_taxonomic = df_mapping_taxonomic.sort_values("global_id").reset_index(drop=True)
-    source_to_taxonomic_concepts_np = np.zeros(
-        (num_global_source + 1, len(TAXONOMIC_CONCEPTS)), dtype=np.int64
-    )
-    source_to_taxonomic_concepts_np[df_mapping_taxonomic["global_id"].to_numpy()] = (
-        df_mapping_taxonomic[TAXONOMIC_CONCEPTS].to_numpy()
-    )
-    source_to_taxonomic_concepts = torch.from_numpy(source_to_taxonomic_concepts_np).long()
-    return source_to_taxonomic_concepts, taxonomic_name2id
 
 
 def encode_concept_channels_from_df(
@@ -341,43 +306,6 @@ def _concept_tensor_from_encoded_df(
     sorted_df = encoded_df.sort_values("global_id").reset_index(drop=True)
     source_to_concepts_np[sorted_df["global_id"].to_numpy()] = sorted_df[channel_names].to_numpy()
     return torch.from_numpy(source_to_concepts_np).long()
-
-
-def initialize_taxonomic_binary_concept_mapping(
-    df_mapping: pd.DataFrame,
-    num_global_source: int,
-) -> tuple[torch.Tensor, dict[str, dict[str, list[int]]]]:
-    """Initialize a binary-style taxonomic concept mapping.
-
-    Each concrete value within a taxonomic rank gets its own output column. ``not_given`` is encoded
-    as all zeros and ``none`` is encoded as all ones. Concrete values are encoded as 2 at their own
-    column and 1 everywhere else.
-    """
-    encoded_df, channel_names, concept_value2id = encode_concept_channels_from_df(
-        df_mapping, binary_taxonomy_encoding=True
-    )
-    taxonomic_name2id = {k: v for k, v in concept_value2id.items() if k in TAXONOMIC_CONCEPTS}
-    taxonomic_channels = [c for c in channel_names if "__" in c]
-    source_to_taxonomic_concepts = _concept_tensor_from_encoded_df(
-        encoded_df, taxonomic_channels, num_global_source
-    )
-    return source_to_taxonomic_concepts, taxonomic_name2id
-
-
-def initialize_binary_concept_mapping(
-    df_mapping: pd.DataFrame, num_global_source: int
-) -> tuple[torch.Tensor, dict[str, dict]]:
-    """Initialize binary concept mapping by generating a mapping from source labels to the binary
-    concepts and a dictionary of names to ID mappings for each taxonomic rank."""
-    encoded_df, channel_names, concept_value2id = encode_concept_channels_from_df(
-        df_mapping, binary_taxonomy_encoding=True
-    )
-    binary_name2id = {k: v for k, v in concept_value2id.items() if k not in TAXONOMIC_CONCEPTS}
-    binary_channels = [c for c in channel_names if "__" not in c]
-    source_to_binary_concepts = _concept_tensor_from_encoded_df(
-        encoded_df, binary_channels, num_global_source
-    )
-    return source_to_binary_concepts, binary_name2id
 
 
 def initialize_benthic_concepts(

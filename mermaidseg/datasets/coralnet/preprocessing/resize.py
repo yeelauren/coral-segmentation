@@ -138,7 +138,6 @@ def scan_for_missing_resized_images(
     output_prefix: str,
     threshold: int = 2048,
     s3_client: Any | None = None,
-    workers: int = 32,
     source_prefix: str | None = None,
 ) -> pd.DataFrame:
     """Scan which images need resizing and don't yet exist on S3.
@@ -153,7 +152,6 @@ def scan_for_missing_resized_images(
         output_prefix: S3 prefix for resized image outputs
         threshold: Resize threshold (longest edge, pixels)
         s3_client: Boto3 S3 client (created if None)
-        workers: Unused; retained for backward compatibility (the LIST is sequential)
         source_prefix: Fallback prefix for original keys when ``s3_key`` is absent
 
     Returns:
@@ -737,7 +735,6 @@ def main(argv: list[str] | None = None) -> int:
             bucket=args.bucket,
             output_prefix=args.output_prefix,
             threshold=args.threshold,
-            workers=workers_scan,
             s3_client=None,
         )
         logger.info("Scan complete: %s images to resize", f"{len(df_todo):,}")

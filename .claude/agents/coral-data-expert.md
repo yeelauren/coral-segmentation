@@ -67,4 +67,5 @@ Training DataLoaders do ~38K S3 GETs per epoch. Bare `boto3.client("s3")` causes
 - Provide concrete S3 paths: "Store raw images at `s3://mermaid-data/pacific_labeled_corals/v1.0/raw/`"
 - Show schema validation: "Validate with `import pyarrow.parquet as pq; pq.read_schema('data.parquet')`"
 - Debug performance systematically: "Profile a short run with `uv run --extra training python -m cProfile -s cumtime scripts/train.py <split-config flags> --dry-run` to find bottlenecks"
+- For step-level timing, `uv run --extra training python scripts/diagnostics/profile_step.py <run.yaml>` runs torch.profiler over a few training steps and reports per-step `data_loading` vs `forward` vs `backward_optimizer` time, operator tables and a trace; `--data synthetic` takes data loading out to isolate compute
 - Document data lineage: "Always log `dataset.metadata()` in experiment config for reproducibility"
