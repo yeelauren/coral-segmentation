@@ -593,3 +593,57 @@ def test_dry_run_assembles_offline(tmp_path, monkeypatch):
     assert summary["datasets"] == ["mermaid"]
     assert summary["train_batches"] == 2  # 8 synthetic samples / batch 4, drop_last
     assert summary["train_batch_image_shape"] == (4, 3, 512, 512)
+
+
+def _offline_standard_experiment(tmp_path: Path) -> Experiment:
+    """A standard-mode Experiment over one synthetic MERMAID split (no S3/API)."""
+    data_doc = {"data": {name: {"train": "None", "val": "None"} for name in _ALL_REGISTRY_DATASETS}}
+    data_doc["data"]["mermaid"] = {"train": {}, "val": {}}
+    training_cfg = _write(
+        tmp_path,
+        {
+            "training": {
+                "training_mode": "standard",
+                "padding": 3,
+                "batch_size": 4,
+                "label_roll_up": False,
+                "class_subset": ["coral"],
+            }
+        },
+        name="training.yaml",
+    )
+    spec = ExperimentSpec(
+        config_data=str(_write(tmp_path, data_doc, name="data.yaml")),
+        config_model=str(MODEL),
+        config_training=str(training_cfg),
+        config_logger=str(LOGGER),
+    )
+    return Experiment.from_spec(spec, device=torch.device("cpu"))
+
+
+def test_evaluator_defaults_follow_training_config(tmp_path, monkeypatch):
+    monkeypatch.chdir(REPO)
+    override = {"mermaid": lambda **kw: _SyntheticDataset("mermaid")}
+    with patch.dict("mermaidseg.experiment.DATASET_REGISTRY", override):
+        evaluator = _offline_standard_experiment(tmp_path).evaluator()
+    assert "f1_per_class" in evaluator.metric_dict  # standard mode -> per-class on
+    assert evaluator.hierarchy_metrics is False  # no taxonomical loss configured
+
+
+def test_evaluator_keyword_overrides_force_metric_banks(tmp_path, monkeypatch):
+    """Comparing models trained with different losses needs the same metric bank for
+    each, so evaluator() lets callers force per-class and hierarchy metrics."""
+    monkeypatch.chdir(REPO)
+    override = {"mermaid": lambda **kw: _SyntheticDataset("mermaid")}
+    with (
+        patch.dict("mermaidseg.experiment.DATASET_REGISTRY", override),
+        patch(
+            "mermaidseg.experiment.initialize_benthic_hierarchy",
+            return_value={"coral": None},
+        ),
+    ):
+        evaluator = _offline_standard_experiment(tmp_path).evaluator(
+            per_class_metrics=False, hierarchy_metrics=True
+        )
+    assert "f1_per_class" not in evaluator.metric_dict
+    assert evaluator.hierarchy_metrics is True

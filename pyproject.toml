@@ -69,7 +69,6 @@ notebooks = [
     "seaborn>=0.13.2",
     "hvplot>=0.12.2",
     "great-tables>=0.21.0",
-    "scikit-learn>=1.8.0",  # nbs/Model_Evaluation.ipynb confusion matrix
 ]
 test-live = [
     "playwright>=1.50",
