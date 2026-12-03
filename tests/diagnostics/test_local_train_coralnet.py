@@ -199,14 +199,16 @@ def test_group_report_groups_by_points_with_intervals():
     assert "rare/hard coral" in report and "very_rare" not in report
 
 
-def _write_root(root: Path, source_id: int, image_ids: list[int], colour: int) -> None:
+def _write_root(
+    root: Path, source_id: int, image_ids: list[int], colour: int, sizes: dict | None = None
+) -> None:
     import pandas as pd
     from PIL import Image
 
     (root / "images" / f"s{source_id}").mkdir(parents=True)
     rows = []
     for image_id in image_ids:
-        Image.new("RGB", (4, 4), (colour, 0, 0)).save(
+        Image.new("RGB", (sizes or {}).get(image_id, (4, 4)), (colour, 0, 0)).save(
             root / "images" / f"s{source_id}" / f"{image_id}.jpg"
         )
         rows.append(
@@ -272,3 +274,17 @@ def test_local_dataset_rejects_two_holdouts(tmp_path):
         runner.LocalCoralNetDataset(
             root=tmp_path / "a", image_holdout=("val", 0.5), source_holdout=("val", 0.5)
         )
+
+
+def test_min_image_side_drops_small_images_before_the_split(tmp_path, caplog):
+    sizes = {1: (300, 400), 2: (100, 300), 3: (400, 255)}  # short sides 300, 100, 255
+    _write_root(tmp_path / "r", 10, [1, 2, 3], colour=0, sizes=sizes)
+    with caplog.at_level("INFO"):
+        ds = runner.LocalCoralNetDataset(root=tmp_path / "r", min_image_side=256)
+    assert ds.df_images["image_id"].tolist() == ["1"]
+    assert "Dropping 2 images with a side under 256 px (sources {10: 2})" in caplog.text
+    assert len(runner.LocalCoralNetDataset(root=tmp_path / "r").df_images) == 3
+
+
+def test_min_image_side_defaults_on_in_the_cli():
+    assert runner.build_parser().parse_args([]).min_image_side == runner.DEFAULT_MIN_IMAGE_SIDE

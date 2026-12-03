@@ -204,3 +204,10 @@ def test_palettes_cover_categories_and_separate_coral_families():
     cls = class_palette(PATHS, 5)
     assert len({tuple(c) for c in cls[1:]}) == 4  # all distinct
     assert tuple(cls[1]) != tuple(cls[4])  # different families differ
+
+
+def test_run_args_replays_runs_saved_before_the_size_filter_unfiltered():
+    old = {"args": {"root": "data/x", "out": "data/runs"}}
+    assert render.run_args(old).min_image_side == 0
+    new = {"args": {"root": ["data/x"], "out": "data/runs", "min_image_side": 256}}
+    assert render.run_args(new).min_image_side == 256

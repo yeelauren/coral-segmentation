@@ -67,6 +67,7 @@ def load_run(stamp: str, runs_dir: Path) -> dict[str, Any]:
 def run_args(run: dict[str, Any]) -> argparse.Namespace:
     """The run's CLI args: current parser defaults overlaid with the saved values."""
     args = runner.build_parser().parse_args([])
+    args.min_image_side = 0  # runs saved before the size filter kept every image
     for key, value in run["args"].items():
         setattr(args, key, value)
     args.root, args.out = runner.as_roots(args.root), Path(args.out)
@@ -83,6 +84,7 @@ def comparability_key(run: dict[str, Any]) -> tuple:
         split,
         a["seed"],
         a.get("max_val_images"),
+        a.get("min_image_side", 0),
         tuple(str(r.resolve()) for r in runner.as_roots(a["root"])),
         a["config_data"],
         json.dumps(run["target_id2label"], sort_keys=True),

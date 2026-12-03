@@ -65,6 +65,10 @@ DEFAULT_ROOT = Path("data/coralnet_local_subset")
 
 
 MANIFEST_NAME = "subset_manifest.parquet"
+# Images with a shorter side below this are dropped by default: in the top-up they are small
+# crops (98-245 px, mostly source 2672) still carrying 40 points each, which training
+# upsamples ~10x to its 1024 px short side. Whole low-res photos (~360 px) are kept.
+DEFAULT_MIN_IMAGE_SIDE = 256
 
 
 def as_roots(root: str | Path | list[str | Path]) -> list[Path]:
@@ -84,6 +88,9 @@ class LocalCoralNetDataset(CoralNetDataset):
     the same for a whole-source holdout (see :func:`select_holdout_sources`). ``max_images``
     keeps a seeded random sample of whole images (all their points), drawn after the source
     whitelist/blacklist and holdout are applied.
+
+    ``min_image_side`` drops images whose shorter side is below it (read from each file's
+    header) before any split, so train and val are drawn from the same kept images.
     """
 
     def __init__(
@@ -93,6 +100,7 @@ class LocalCoralNetDataset(CoralNetDataset):
         seed: int = 0,
         image_holdout: tuple[str, float] | None = None,
         source_holdout: tuple[str, float] | None = None,
+        min_image_side: int = 0,
         **kwargs: Any,
     ) -> None:
         if image_holdout is not None and source_holdout is not None:
@@ -102,6 +110,7 @@ class LocalCoralNetDataset(CoralNetDataset):
         self.seed = seed
         self.image_holdout = image_holdout
         self.source_holdout = source_holdout
+        self.min_image_side = min_image_side
         self._source_root: dict[int, Path] = {}
         manifests = ", ".join(str(r / MANIFEST_NAME) for r in self.roots)
         super().__init__(annotations_path=manifests, **kwargs)
@@ -125,6 +134,8 @@ class LocalCoralNetDataset(CoralNetDataset):
     def load_annotations(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         df_annotations = self._load_all_roots()
         df_images = self._derive_df_images_from_annotations(df_annotations)
+        if self.min_image_side:
+            df_annotations, df_images = self._drop_small_images(df_annotations, df_images)
         if self.image_holdout is not None:
             role, fraction = self.image_holdout
             in_val = _key_index(df_annotations).isin(
@@ -156,10 +167,42 @@ class LocalCoralNetDataset(CoralNetDataset):
         df_annotations = df_annotations[sampled | filtered_out].reset_index(drop=True)
         return df_annotations, self._derive_df_images_from_annotations(df_annotations)
 
-    def read_image(self, image_id: str, source_id: str, **row_kwargs: Any) -> np.ndarray:
+    def _image_path(self, image_id: str, source_id: str | int) -> Path:
         root = self._source_root[int(source_id)]
-        path = root / "images" / f"s{source_id}" / f"{image_id}.jpg"
-        return np.array(Image.open(path).convert("RGB"))
+        return root / "images" / f"s{source_id}" / f"{image_id}.jpg"
+
+    def _drop_small_images(
+        self, df_annotations: pd.DataFrame, df_images: pd.DataFrame
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Drop images whose shorter side is below ``min_image_side``."""
+
+        def short_side(source_id: int, image_id: str) -> int:
+            with Image.open(self._image_path(image_id, source_id)) as image:
+                return min(image.size)
+
+        with warnings.catch_warnings():
+            # Some CoralNet files have truncated EXIF; only the size is needed here.
+            warnings.filterwarnings("ignore", "Truncated File Read")
+            small = df_images[
+                [
+                    short_side(s, i) < self.min_image_side
+                    for s, i in zip(df_images["source_id"], df_images["image_id"], strict=True)
+                ]
+            ]
+        if small.empty:
+            return df_annotations, df_images
+        logging.info(
+            "Dropping %d images with a side under %d px (sources %s)",
+            len(small),
+            self.min_image_side,
+            small["source_id"].value_counts().to_dict(),
+        )
+        keep = ~_key_index(df_annotations).isin(_key_index(small))
+        df_annotations = df_annotations[keep].reset_index(drop=True)
+        return df_annotations, self._derive_df_images_from_annotations(df_annotations)
+
+    def read_image(self, image_id: str, source_id: str, **row_kwargs: Any) -> np.ndarray:
+        return np.array(Image.open(self._image_path(image_id, source_id)).convert("RGB"))
 
 
 def _key_index(df: pd.DataFrame) -> pd.MultiIndex:
@@ -197,6 +240,7 @@ def build_split(
     val_fraction: float,
     max_images: int | None,
     seed: int,
+    min_image_side: int = 0,
 ) -> LocalCoralNetDataset:
     if val_mode == "images":
         split_kwargs: dict[str, Any] = {"image_holdout": (split, val_fraction)}
@@ -210,6 +254,7 @@ def build_split(
         root=root,
         max_images=max_images,
         seed=seed,
+        min_image_side=min_image_side,
         split=split,
         transform=transform,
         padding=padding,
@@ -567,6 +612,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.15,
         help="--val-mode images: per-source share; source-fraction: share of all images",
     )
+    ap.add_argument(
+        "--min-image-side",
+        type=int,
+        default=DEFAULT_MIN_IMAGE_SIDE,
+        help="drop images whose shorter side is below this many px (0 keeps all)",
+    )
     ap.add_argument("--max-train-images", type=int, default=None)
     ap.add_argument("--max-val-images", type=int, default=None)
     ap.add_argument("--epochs", type=int, default=2)
@@ -659,6 +710,7 @@ def prepare_run(args: argparse.Namespace, device: torch.device) -> RunSetup:
             args.val_fraction,
             max_images,
             args.seed,
+            args.min_image_side,
         )
         for split, (transform, max_images) in splits.items()
     }
