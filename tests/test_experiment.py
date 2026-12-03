@@ -38,6 +38,7 @@ _ALL_REGISTRY_DATASETS = (
     "coralscapes",
     "coralscapes_v2",
     "benthos_yuval",
+    "coralnet_local",
 )
 
 

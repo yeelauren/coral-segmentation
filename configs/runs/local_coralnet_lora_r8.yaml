@@ -1,0 +1,26 @@
+# Offline smoke run: LoRA q/v r8 on the local CoralNet subset (no S3, no SageMaker).
+#
+# Environment for a fully offline run:
+#   MERMAIDSEG_CORALNET_LOCAL_DIR       local subset dir (default data/coralnet_local_subset)
+#   MERMAIDSEG_BENTHIC_HIERARCHY_PATH   $MERMAIDSEG_CORALNET_LOCAL_DIR/benthic_hierarchy.json
+#   HF_HUB_OFFLINE=1                    with facebook/dinov3-vitb16-pretrain-lvd1689m cached
+#
+# Train (checkpoint lands in model_checkpoints/local-coralnet-lora-r8/):
+#   uv run python scripts/train.py --config-data configs/data_config_coralnet_local.yaml \
+#     --config-model configs/model_config_dinov3_lora_qv_r8.yaml \
+#     --config-training configs/training_config_dinov3_lora.yaml \
+#     --run-name local-coralnet-lora-r8 --epochs 1 --batch-size 2 \
+#     --iterations-per-train-epoch 20 --iterations-per-val-epoch 10
+# Evaluate: point nbs/Model_Evaluation.ipynb at this file and that checkpoint.
+config:
+  config_data: configs/data_config_coralnet_local.yaml
+  config_model: configs/model_config_dinov3_lora_qv_r8.yaml
+  config_training: configs/training_config_dinov3_lora.yaml
+  config_logger: configs/logger_config.yaml
+  overrides:
+    run-name: local-coralnet-lora-r8
+    epochs: 1
+    batch-size: 2
+    iterations-per-train-epoch: 20
+    iterations-per-val-epoch: 10
+    num-workers: 0

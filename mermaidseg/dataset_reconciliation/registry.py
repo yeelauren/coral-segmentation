@@ -61,6 +61,8 @@ def _static_source_to_target(static: dict[str, str], dataset: Any) -> dict[str, 
 
 _BUILTIN_DEFAULT_FETCHERS = {
     "mermaid": _identity_source_to_target,
+    # The local CoralNet subset is already labelled with MERMAID names.
+    "coralnet_local": _identity_source_to_target,
     "coralscapes": lambda ds: _static_source_to_target(coralscapes_to_mermaid(), ds),
     "coralscapes_v2": lambda ds: _static_source_to_target(coralscapes_v2_to_mermaid(), ds),
 }
@@ -106,7 +108,7 @@ class SourceLabelRegistry:
             datasets (sorted alphabetically).
         source_to_target_name_maps: Optional mapping
             ``{SOURCE_NAME: {source_label_name: target_label_name}}``. Defaults
-            are looked up per ``SOURCE_NAME``: ``mermaid`` is identity;
+            are looked up per ``SOURCE_NAME``: ``mermaid`` and ``coralnet_local`` are identity;
             ``coralscapes``, ``coralscapes_v2``, ``catlin_seaview``,
             ``moorea_labeled_corals``, ``ucsd_mosaics``, and ``benthos_yuval`` use the static dict;
             ``coralnet`` is fetched from the MERMAID API.

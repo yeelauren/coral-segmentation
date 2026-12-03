@@ -64,7 +64,7 @@ make sm-validate SM_RUN_CONFIG=sagemaker/configs/baseline/run.yaml
 Errors (must fix):
 - `job:` and `config:` schemas, including override names.
 - The four config files exist, merge, and pass their pydantic schemas (`mermaidseg/config_schema.py`, unknown keys rejected); `optimizer`/`scheduler`/`loss` types and `model.name` resolve.
-- The data config declares **exactly** the registered datasets (`pacific_labeled_corals`, `moorea_labeled_corals`, `catlin_seaview`, `mermaid`, `coralnet`, `coralscapes`, `coralscapes_v2`, `benthos_yuval`): a missing one is an error, so disable unwanted datasets with `None` splits rather than deleting them.
+- The data config declares **exactly** the registered datasets (`pacific_labeled_corals`, `moorea_labeled_corals`, `catlin_seaview`, `mermaid`, `coralnet`, `coralscapes`, `coralscapes_v2`, `benthos_yuval`, `coralnet_local`): a missing one is an error, so disable unwanted datasets with `None` splits rather than deleting them.
 - Concept-bottleneck runs: the model must emit `ConceptBottleneckOutput` and the loss must be `ConceptBottleneckLoss`.
 
 Warnings (advisory): `class_subset` names missing from the committed label mapping, `standard` mode with a concept model, worker sizing. It does not check `LinearDual*` + `DualTaxonomicalLoss`; the reviewer agents cover the remaining pairings.
