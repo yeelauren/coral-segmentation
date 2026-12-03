@@ -43,11 +43,6 @@ def taxonomic_target_and_mask(
     return target_idx, valid_mask
 
 
-def taxonomic_valid_mask(concept_labels: torch.Tensor) -> torch.Tensor:
-    """Return a mask of pixels with a concrete taxonomic label."""
-    return taxonomic_target_and_mask(concept_labels)[1]
-
-
 def calculate_taxonomic_rank_loss(
     concept_outputs: torch.Tensor,
     concept_labels: torch.Tensor,

@@ -56,8 +56,6 @@ class_by_source = compute_class_by_source(resolved, registry)    # DataFrame
 summary = compute_train_summary(resolved, registry)              # dict
 ```
 
-`nbs/datasets/Dataset_Exploration.ipynb` is the interactive version.
-
 ## What to look at
 
 - **Sample counts per dataset and split.** A dataset showing 0 samples, or missing entirely, usually means a whitelist filter (`whitelist_sources`, `whitelist_regions`, …) matched nothing, or the split is `None` in the data config.

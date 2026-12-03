@@ -56,22 +56,20 @@ sagemaker = [
     "sagemaker>=2.0,<3.0",
 ]
 # CoralNet ETL + scraper console scripts (coralnet-etl/-refresh/-resize): ibis/duckdb
-# for the ETL/manifest, bs4/selenium for scraping.
+# for the ETL/manifest, bs4 for scraping.
 coralnet = [
     "ibis-framework[duckdb]>=9.0",
     "beautifulsoup4",
-    "selenium",
-    "webdriver-manager",
 ]
 # Interactive exploration + plotting.
 notebooks = [
     "jupyter",
-    "ipywidgets",
     "ipykernel>=7.2.0",
     "matplotlib>=3.10.8",
     "seaborn>=0.13.2",
     "hvplot>=0.12.2",
     "great-tables>=0.21.0",
+    "scikit-learn>=1.8.0",  # nbs/Model_Evaluation.ipynb confusion matrix
 ]
 test-live = [
     "playwright>=1.50",

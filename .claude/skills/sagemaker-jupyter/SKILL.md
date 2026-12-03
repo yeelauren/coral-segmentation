@@ -70,8 +70,7 @@ The project sets env vars with `os.environ` directly — no `python-dotenv`, no
 raise early if something is wrong.
 
 Standard header for every pipeline notebook. TF env vars and
-`MLFLOW_TRACKING_URI` **must** come before any `mermaidseg` import (matches
-existing pattern in `Base_Pipeline.ipynb` and `Combined_Pipeline.ipynb`):
+`MLFLOW_TRACKING_URI` **must** come before any `mermaidseg` import:
 
 ```python
 import os

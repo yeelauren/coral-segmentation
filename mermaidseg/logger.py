@@ -21,7 +21,6 @@ import os
 import subprocess
 import tempfile
 import time
-import warnings
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -255,7 +254,6 @@ class Logger:
         id2label=None,
         id2concept=None,
         save_local_checkpoints=None,
-        save_local_models=None,
     ):
         self.config = config
         self.log_epochs = log_epochs
@@ -278,31 +276,11 @@ class Logger:
         # Keep MLflow system metrics sampling explicit and stable across environments.
         self._system_metrics_interval = getattr(logger_cfg, "system_metrics_sampling_interval", 10)
 
-        # Keep one source of truth for local persistence.
-        if save_local_checkpoints is None and save_local_models is not None:
-            warnings.warn(
-                "save_local_models is deprecated; use save_local_checkpoints.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            save_local_checkpoints = save_local_models
-
         if save_local_checkpoints is not None:
             self.save_local_checkpoints = save_local_checkpoints
         else:
             cfg_local = getattr(logger_cfg, "save_local_checkpoints", None)
-            if cfg_local is None:
-                legacy_cfg = getattr(logger_cfg, "save_local_models", None)
-                if legacy_cfg is not None:
-                    warnings.warn(
-                        "config.logger.save_local_models is deprecated; use config.logger.save_local_checkpoints.",
-                        DeprecationWarning,
-                        stacklevel=2,
-                    )
-                cfg_local = legacy_cfg
             self.save_local_checkpoints = cfg_local if cfg_local is not None else True
-
-        self.save_local_models = self.save_local_checkpoints
 
         # Bound local checkpoint disk usage: keep only the most recent N files per run.
         # None or <= 0 disables rotation (keep everything, prior behavior).

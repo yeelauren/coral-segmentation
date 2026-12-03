@@ -1,6 +1,6 @@
 # Using Notebooks
 
-Jupyter notebooks are the primary way to run training and evaluation experiments in this project. This page explains how to set them up and use them correctly.
+Jupyter notebooks are for interactive exploration and evaluation. Training runs go through `scripts/train.py` (see [Reproducibility](Reproducibility)). This page explains how to set them up and use them correctly.
 
 ---
 
@@ -8,10 +8,8 @@ Jupyter notebooks are the primary way to run training and evaluation experiments
 
 | Notebook | Purpose |
 |----------|---------|
-| `nbs/Base_Pipeline.ipynb` | Train a standard (non-concept) segmentation model end-to-end |
 | `nbs/Concept_Bottleneck_Pipeline.ipynb` | Train a concept bottleneck model end-to-end |
 | `nbs/Model_Evaluation.ipynb` | Quantitative and qualitative evaluation of trained models |
-| `nbs/datasets/Dataset_Exploration.ipynb` | Explore dataset classes and concept mappings |
 
 ---
 
@@ -31,8 +29,8 @@ Then restart JupyterLab and select it from the kernel menu.
 ## Running a training notebook
 
 1. Pick a config file from `configs/` (or create a new one — see [Reproducibility](Reproducibility))
-2. Open `nbs/Base_Pipeline.ipynb` (or the CBM variant)
-3. Set the config path in the first cell
+2. Open `nbs/Concept_Bottleneck_Pipeline.ipynb`
+3. Set the config paths in `config_path_dict`
 4. Run all cells in order (`Run → Run All Cells`)
 
 The notebook will load data from S3, train the model, and log the run to MLflow automatically. You don't need to add logging calls — it's handled by the pipeline.
