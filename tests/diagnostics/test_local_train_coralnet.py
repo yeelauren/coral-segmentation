@@ -197,3 +197,49 @@ def test_group_report_groups_by_points_with_intervals():
     lo, hi = report["common"]["mean_iou_ci95"]
     assert lo <= report["common"]["mean_iou"] <= hi
     assert "rare/hard coral" in report and "very_rare" not in report
+
+
+def _write_root(root: Path, source_id: int, image_ids: list[int], colour: int) -> None:
+    import pandas as pd
+    from PIL import Image
+
+    (root / "images" / f"s{source_id}").mkdir(parents=True)
+    rows = []
+    for image_id in image_ids:
+        Image.new("RGB", (4, 4), (colour, 0, 0)).save(
+            root / "images" / f"s{source_id}" / f"{image_id}.jpg"
+        )
+        rows.append(
+            {
+                "source_id": source_id,
+                "image_id": str(image_id),
+                "row": 1,
+                "col": 1,
+                "coralnet_id": 7,
+            }
+        )
+    pd.DataFrame(rows).to_parquet(root / runner.MANIFEST_NAME)
+
+
+def test_local_dataset_reads_several_roots_as_one(tmp_path):
+    subset, topup = tmp_path / "subset", tmp_path / "topup"
+    _write_root(subset, 10, [1, 2], colour=200)
+    _write_root(topup, 20, [3], colour=50)
+    ds = runner.LocalCoralNetDataset(root=[subset, topup])
+    assert sorted(ds.df_images["source_id"].unique().tolist()) == [10, 20]
+    # Each image is read from the root that holds its source.
+    assert ds.read_image(image_id="1", source_id="10")[0, 0, 0] > 150
+    assert ds.read_image(image_id="3", source_id="20")[0, 0, 0] < 100
+
+
+def test_local_dataset_rejects_a_source_under_two_roots(tmp_path):
+    _write_root(tmp_path / "a", 10, [1], colour=0)
+    _write_root(tmp_path / "b", 10, [2], colour=0)
+    with pytest.raises(ValueError, match=r"sources \[10\] appear under more than one --root"):
+        runner.LocalCoralNetDataset(root=[tmp_path / "a", tmp_path / "b"])
+
+
+def test_as_roots_accepts_old_single_root_runs():
+    assert runner.as_roots("data/x") == [Path("data/x")]
+    assert runner.as_roots(["data/x", Path("data/y")]) == [Path("data/x"), Path("data/y")]
+    assert runner.build_parser().parse_args(["--root", "a", "b"]).root == [Path("a"), Path("b")]

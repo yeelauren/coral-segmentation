@@ -69,7 +69,7 @@ def run_args(run: dict[str, Any]) -> argparse.Namespace:
     args = runner.build_parser().parse_args([])
     for key, value in run["args"].items():
         setattr(args, key, value)
-    args.root, args.out = Path(args.root), Path(args.out)
+    args.root, args.out = runner.as_roots(args.root), Path(args.out)
     return args
 
 
@@ -83,7 +83,7 @@ def comparability_key(run: dict[str, Any]) -> tuple:
         split,
         a["seed"],
         a.get("max_val_images"),
-        str(Path(a["root"]).resolve()),
+        tuple(str(r.resolve()) for r in runner.as_roots(a["root"])),
         a["config_data"],
         json.dumps(run["target_id2label"], sort_keys=True),
     )
@@ -596,7 +596,7 @@ def main() -> None:
     very_rare = {i for i in range(1, num_classes) if 0 < scored[i] < 20}
 
     out_dir = (
-        Path(run_args(next(iter(runs.values()))).root).resolve().parent
+        run_args(next(iter(runs.values()))).root[0].resolve().parent
         / "label_studio_viewer"
         / args.set
     )

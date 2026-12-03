@@ -3,9 +3,10 @@
 
 Same path as ``scripts/train_baseline.py`` (``CoralNetDataset`` -> ``prepare_splits_for_registry``
 -> ``SourceLabelRegistry`` -> ``attach_registry`` -> ``train_model``), but images and annotations
-come from ``data/coralnet_local_subset`` instead of S3, so it needs no AWS credentials. The
-label mapping and benthic hierarchy come from the public MERMAID API (falling back to the
-committed snapshot / cached hierarchy when offline).
+come from local subset dirs (``--root``, default ``data/coralnet_local_subset``; pass several,
+e.g. the subset and ``data/coralnet_local_topup``, to train on them together) instead of S3,
+so it needs no AWS credentials. The label mapping and benthic hierarchy come from the public
+MERMAID API (falling back to the committed snapshot / cached hierarchy when offline).
 
 Two val modes:
 
@@ -59,9 +60,20 @@ from mermaidseg.model.train import train_model
 DEFAULT_ROOT = Path("data/coralnet_local_subset")
 
 
+MANIFEST_NAME = "subset_manifest.parquet"
+
+
+def as_roots(root: str | Path | list[str | Path]) -> list[Path]:
+    """``--root`` as a list of paths; run JSONs written before multi-root saved one string."""
+    return [Path(r) for r in ([root] if isinstance(root, (str, Path)) else root)]
+
+
 class LocalCoralNetDataset(CoralNetDataset):
-    """``CoralNetDataset`` reading the local subset manifest and
-    ``images/s<source>/<id>.jpg``.
+    """``CoralNetDataset`` reading one or more local subset directories, each with a
+    ``subset_manifest.parquet`` and ``images/s<source>/<id>.jpg``.
+
+    Several roots (e.g. the original subset plus the top-up download) are read as one
+    dataset. A source must live under exactly one root, so each image has one path.
 
     ``image_holdout=(role, fraction)`` keeps only the ``role`` ("train" or "val") side
     of a per-source image holdout (see :func:`holdout_image_keys`). ``max_images`` keeps
@@ -71,23 +83,39 @@ class LocalCoralNetDataset(CoralNetDataset):
 
     def __init__(
         self,
-        root: Path,
+        root: Path | list[Path],
         max_images: int | None = None,
         seed: int = 0,
         image_holdout: tuple[str, float] | None = None,
         **kwargs: Any,
     ) -> None:
-        self.root = Path(root)
+        self.roots = as_roots(root)
         self.max_images = max_images
         self.seed = seed
         self.image_holdout = image_holdout
-        super().__init__(annotations_path=str(self.root / "subset_manifest.parquet"), **kwargs)
+        self._source_root: dict[int, Path] = {}
+        manifests = ", ".join(str(r / MANIFEST_NAME) for r in self.roots)
+        super().__init__(annotations_path=manifests, **kwargs)
 
     def _annotations_uri(self) -> str:
-        return self.annotations_path
+        return self._current_manifest
+
+    def _load_all_roots(self) -> pd.DataFrame:
+        """Each root's manifest through the parent's validated loader, concatenated."""
+        frames = []
+        for root in self.roots:
+            self._current_manifest = str(root / MANIFEST_NAME)
+            df, _ = super().load_annotations()
+            clash = {int(s) for s in df["source_id"].unique()} & self._source_root.keys()
+            if clash:
+                raise ValueError(f"sources {sorted(clash)} appear under more than one --root")
+            self._source_root.update({int(s): root for s in df["source_id"].unique()})
+            frames.append(df)
+        return pd.concat(frames, ignore_index=True)
 
     def load_annotations(self) -> tuple[pd.DataFrame, pd.DataFrame]:
-        df_annotations, df_images = super().load_annotations()
+        df_annotations = self._load_all_roots()
+        df_images = self._derive_df_images_from_annotations(df_annotations)
         if self.image_holdout is not None:
             role, fraction = self.image_holdout
             in_val = _key_index(df_annotations).isin(
@@ -112,7 +140,8 @@ class LocalCoralNetDataset(CoralNetDataset):
         return df_annotations, self._derive_df_images_from_annotations(df_annotations)
 
     def read_image(self, image_id: str, source_id: str, **row_kwargs: Any) -> np.ndarray:
-        path = self.root / "images" / f"s{source_id}" / f"{image_id}.jpg"
+        root = self._source_root[int(source_id)]
+        path = root / "images" / f"s{source_id}" / f"{image_id}.jpg"
         return np.array(Image.open(path).convert("RGB"))
 
 
@@ -142,7 +171,7 @@ def holdout_image_keys(df_images: pd.DataFrame, fraction: float, seed: int) -> p
 
 
 def build_split(
-    root: Path,
+    root: list[Path],
     split: str,
     transform: Any,
     padding: int,
@@ -498,7 +527,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    ap.add_argument(
+        "--root",
+        type=Path,
+        nargs="+",
+        default=[DEFAULT_ROOT],
+        help="one or more local subset dirs, read as one dataset (e.g. subset + top-up)",
+    )
     ap.add_argument("--config-data", default="configs/data_config_coralnet_mermaid.yaml")
     ap.add_argument("--config-training", default="configs/training_config_dinov3_linear.yaml")
     ap.add_argument("--config-model", default="configs/model_config_dinov3_base.yaml")
@@ -620,8 +655,9 @@ def prepare_run(args: argparse.Namespace, device: torch.device) -> RunSetup:
     if len(overlap):
         raise RuntimeError(f"{len(overlap)} images are in both train and val")
 
-    hierarchy_cache = args.root / "benthic_hierarchy.json"
-    hierarchy = json.loads(hierarchy_cache.read_text()) if hierarchy_cache.exists() else None
+    caches = [r / "benthic_hierarchy.json" for r in as_roots(args.root)]
+    hierarchy_cache = next((c for c in caches if c.exists()), None)
+    hierarchy = json.loads(hierarchy_cache.read_text()) if hierarchy_cache else None
     _, registry_datasets = prepare_splits_for_registry(dataset_dict)
     registry = SourceLabelRegistry(
         registry_datasets,

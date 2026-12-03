@@ -78,8 +78,10 @@ compare-local-coralnet:
 # on data/coralnet_local_subset, on MPS/CUDA/CPU. Val holds out ~15% of every source's images
 # (--val-mode images); use --val-mode source for the whole-source 5086 holdout. Logs + a results
 # JSON (with per-class IoU and class names) land in LOCAL_RUNS_DIR (gitignored under data/).
-# In a worktree, point CORALNET_LOCAL_ROOT at the main checkout's data/coralnet_local_subset.
+# CORALNET_LOCAL_ROOT may list several dirs, read as one dataset; CORALNET_LOCAL_ALL adds the
+# top-up download (581 more sources). In a worktree, point it at the main checkout's data/.
 CORALNET_LOCAL_ROOT ?= data/coralnet_local_subset
+CORALNET_LOCAL_ALL  ?= data/coralnet_local_subset data/coralnet_local_topup
 LOCAL_RUNS_DIR      ?= data/local_runs
 LOCAL_CORALNET_ARGS ?= --val-mode images --per-class --epochs 5 --iters-per-epoch 100 --val-iters 50
 LOCAL_CORALNET_TAG  ?= custom
