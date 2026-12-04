@@ -191,8 +191,8 @@ def test_fit_builds_trainer_and_callbacks_in_order(monkeypatch, tmp_path):
         meta,
         _evaluator(),
         _batches(3, seed=1),
-        [_batches(1, seed=2), _batches(1, seed=3)],
-        val_loader_names=["a"],
+        _batches(1, seed=2),
+        dataset_val_loaders={"a": _batches(1, seed=3)},
         early_stopping=True,
         checkpoint_dir=str(tmp_path),
         callbacks=[probe],
@@ -243,15 +243,46 @@ def test_fit_validates_whole_loader_when_iterations_per_val_epoch_unset(monkeypa
     assert sorted(results) == [0]
 
 
-def test_fit_rejects_mismatched_loader_names(monkeypatch, tmp_path):
+def test_fit_pairs_per_dataset_loaders_by_name(monkeypatch, tmp_path):
+    """``validation/a/*`` reports ``loader_a`` even when the mapping lists ``b`` first."""
+    meta = _meta(monkeypatch, iters=1, epochs=1, iters_val=1)
+    loader_a, loader_b = _batches(1, seed=3), _batches(1, seed=4)
+    results = fit(
+        meta,
+        _evaluator(),
+        _batches(1, seed=1),
+        _batches(1, seed=2),
+        dataset_val_loaders={"b": loader_b, "a": loader_a},
+        checkpoint_dir=str(tmp_path),
+    )
+    # One epoch, so the final params are the ones validation saw.
+    per_dataset = results[0]["validation_per_dataset"]
+    for name, loader in (("a", loader_a), ("b", loader_b)):
+        expected_loss, expected_metrics = meta.validation_epoch(loader, _evaluator())
+        assert per_dataset[name]["loss"] == pytest.approx(expected_loss), name
+        assert per_dataset[name]["metrics"] == pytest.approx(expected_metrics), name
+        assert results[0]["loss"][f"validation/{name}/loss"] == pytest.approx(expected_loss)
+    assert per_dataset["a"]["loss"] != pytest.approx(per_dataset["b"]["loss"])
+
+
+@pytest.mark.parametrize("where", ["train", "val", "dataset"])
+def test_fit_rejects_a_list_of_batches_as_a_loader(monkeypatch, tmp_path, where):
+    """Lightning's CombinedLoader flattens nested lists, so a list of batches would be read
+    as many loaders of tensors; fit refuses it up front."""
     meta = _meta(monkeypatch, iters=1, epochs=1)
-    with pytest.raises(ValueError, match="val_loader_names"):
+    loaders = {"train": _batches(1, seed=1), "val": _batches(1, seed=2), "dataset": None}
+    batches = list(_batches(1, seed=3))
+    if where == "dataset":
+        loaders["dataset"] = {"a": batches}
+    else:
+        loaders[where] = batches
+    with pytest.raises(TypeError, match="list of batches"):
         fit(
             meta,
             _evaluator(),
-            _batches(1, seed=1),
-            [_batches(1, seed=2), _batches(1, seed=3)],
-            val_loader_names=["a", "b"],
+            loaders["train"],
+            loaders["val"],
+            dataset_val_loaders=loaders["dataset"],
             checkpoint_dir=str(tmp_path),
         )
 
@@ -351,8 +382,8 @@ def test_short_val_loader(monkeypatch, tmp_path):
         meta,
         _evaluator(),
         _batches(2, seed=1),
-        [_batches(3, seed=2), _batches(1, seed=3)],
-        val_loader_names=["tiny"],
+        _batches(3, seed=2),
+        dataset_val_loaders={"tiny": _batches(1, seed=3)},
         checkpoint_dir=str(tmp_path),
     )
     tiny = results[0]["validation_per_dataset"]["tiny"]

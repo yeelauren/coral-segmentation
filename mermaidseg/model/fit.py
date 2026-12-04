@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import lightning as L
@@ -73,9 +73,9 @@ def fit(
     meta_model: MetaModel,
     evaluator: Evaluator,
     train_loader: DataLoader,
-    val_loaders: list[DataLoader] | DataLoader,
+    val_loader: DataLoader,
     *,
-    val_loader_names: Sequence[str] = (),
+    dataset_val_loaders: Mapping[str, DataLoader] | None = None,
     logger: Logger | None = None,
     epochs: int | None = None,
     metric_of_interest: str = "miou",
@@ -92,11 +92,11 @@ def fit(
     ``train_model``.
 
     One of our epochs is ``iterations_per_train_epoch`` training batches (the whole train
-    loader when unset), followed by a validation. ``val_loaders[0]`` is the combined
-    validation loader that picks the best epoch; ``val_loaders[i]`` for ``i >= 1`` is the
-    per-dataset loader ``val_loader_names[i - 1]``, logged as ``validation/{name}/*``. Each
-    validation loader runs ``iterations_per_val_epoch`` batches, or all of its batches when
-    that is unset or the loader is shorter.
+    loader when unset), followed by a validation. ``val_loader`` is the combined validation
+    loader that picks the best epoch; each ``dataset_val_loaders[name]`` is logged as
+    ``validation/{name}/*`` and validated after it, in name order. Each validation loader
+    runs ``iterations_per_val_epoch`` batches, or all of its batches when that is unset or
+    the loader is shorter.
 
     ``epochs`` (default ``training_kwargs.epochs``) is the run's total, so a resumed run
     still ends there. ``ckpt_path`` resumes from a ``.ckpt`` that ``CheckpointExport``
@@ -115,18 +115,21 @@ def fit(
     is left on the CPU.
 
     Raises:
-        ValueError: ``val_loader_names`` doesn't name every per-dataset loader, the logger's
-            ``checkpoint_dir`` differs from ``checkpoint_dir``, or early stopping has a
-            patience below 1.
+        TypeError: a loader is a list or tuple (of batches).
+        ValueError: the logger's ``checkpoint_dir`` differs from ``checkpoint_dir``, or
+            early stopping has a patience below 1.
     """
-    if not isinstance(val_loaders, (list, tuple)):
-        val_loaders = [val_loaders]
-    val_loaders = list(val_loaders)
-    if len(val_loader_names) != len(val_loaders) - 1:
-        raise ValueError(
-            f"val_loader_names must name each per-dataset loader (val_loaders[1:]): got "
-            f"{len(val_loader_names)} names for {len(val_loaders) - 1} loaders."
-        )
+    # Pair names and loaders here, by name, so a caller can't mislabel per-dataset metrics.
+    val_loader_names = sorted(dataset_val_loaders or {})
+    val_loaders = [val_loader, *(dataset_val_loaders[name] for name in val_loader_names)]
+    for loader in (train_loader, *val_loaders):
+        if isinstance(loader, (list, tuple)):
+            # Lightning 2.6.6's CombinedLoader flattens nested lists and tuples down to their
+            # tensors, so a list of batches would turn into many "loaders".
+            raise TypeError(
+                "fit() takes loaders, not a list of batches; wrap the batches in a sized "
+                "iterable or a DataLoader."
+            )
     if logger is not None and logger.checkpoint_dir != checkpoint_dir:
         # The Logger rotates and protects checkpoint files under its own checkpoint_dir.
         raise ValueError(
