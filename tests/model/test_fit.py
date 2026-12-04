@@ -7,6 +7,7 @@ Runs offline on CPU with a tiny stub model monkeypatched into ``mermaidseg.model
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import os
 import types
@@ -206,8 +207,9 @@ def test_fit_builds_trainer_and_callbacks_in_order(monkeypatch, tmp_path):
     assert trainer.num_devices == 1
 
     ours = (EpochTiming, EpochReporter, LoadFailureGuard, EarlyStopping, _Probe, CheckpointExport)
-    order = [type(cb) for cb in trainer.callbacks if isinstance(cb, ours)]
-    assert order == list(ours)
+    mine = [cb for cb in trainer.callbacks if isinstance(cb, ours)]
+    assert len(mine) == len(ours)
+    assert all(isinstance(cb, cls) for cb, cls in zip(mine, ours, strict=True))
     reporter = next(cb for cb in trainer.callbacks if isinstance(cb, EpochReporter))
     timing = next(cb for cb in trainer.callbacks if isinstance(cb, EpochTiming))
     assert reporter.timing is timing
@@ -216,6 +218,7 @@ def test_fit_builds_trainer_and_callbacks_in_order(monkeypatch, tmp_path):
     assert stopper.mode == "max"
     assert stopper.patience == 10
     assert stopper._check_on_train_epoch_end is False
+    assert stopper.check_finite is False
 
 
 def test_fit_validates_whole_loader_when_iterations_per_val_epoch_unset(monkeypatch, tmp_path):
@@ -319,16 +322,23 @@ def test_short_val_loader(monkeypatch, tmp_path):
 # --- early stopping -------------------------------------------------------------------------
 
 
-def test_early_stopping_stops_on_patience(monkeypatch, tmp_path):
-    iters, epochs, patience = 1, 6, 2
+_STOP_MESSAGE = "Early stopping triggered"
 
-    def flat(*args, **kwargs) -> float:
-        return 0.5
 
-    monkeypatch.setattr(lightning_module, "extract_metric_value", flat)
-    monkeypatch.setattr(train_mod, "extract_metric_value", flat)
+def _legacy_and_fit_stops(monkeypatch, tmp_path, caplog, values: list[float], *, patience: int):
+    """Train with the monitored metric taking ``values`` per epoch, under legacy
+    ``train_model`` and under ``fit``; return each one's epochs and early-stopping lines."""
+    iters, epochs = 1, len(values)
     train, val = _batches(iters, seed=1), _batches(1, seed=2)
+    caplog.set_level(logging.INFO)
 
+    def stop_lines() -> list[str]:
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith(_STOP_MESSAGE)]
+        caplog.clear()
+        return lines
+
+    legacy_values = iter(values)
+    monkeypatch.setattr(train_mod, "extract_metric_value", lambda *a, **k: next(legacy_values))
     legacy = train_model(
         _meta(monkeypatch, iters=iters, epochs=epochs),
         _evaluator(),
@@ -337,6 +347,9 @@ def test_early_stopping_stops_on_patience(monkeypatch, tmp_path):
         early_stopping=True,
         early_stopping_patience=patience,
     )
+    legacy_lines = stop_lines()
+
+    _metric_sequence(monkeypatch, values)
     results = fit(
         _meta(monkeypatch, iters=iters, epochs=epochs),
         _evaluator(),
@@ -346,10 +359,31 @@ def test_early_stopping_stops_on_patience(monkeypatch, tmp_path):
         early_stopping_patience=patience,
         checkpoint_dir=str(tmp_path),
     )
+    return (sorted(legacy), legacy_lines), (sorted(results), stop_lines())
+
+
+def test_early_stopping_stops_on_patience(monkeypatch, tmp_path, caplog):
+    legacy, ours = _legacy_and_fit_stops(monkeypatch, tmp_path, caplog, [0.5] * 6, patience=2)
 
     # Epoch 0 sets the best; epochs 1 and 2 don't improve, so training stops after epoch 2.
-    assert sorted(results) == [0, 1, 2]
-    assert sorted(results) == sorted(legacy)
+    assert ours[0] == [0, 1, 2]
+    assert ours[0] == legacy[0]
+    # Legacy's INFO line, once, when the stopper ends the run.
+    assert ours[1] == ["Early stopping triggered: no 'miou' improvement for 2 epoch(s)."]
+    assert ours[1] == legacy[1]
+
+
+def test_early_stopping_counts_nan_as_no_improvement(monkeypatch, tmp_path, caplog):
+    """A NaN monitor value (e.g. ``metric_of_interest="loss"`` on an all-``ignore_index``
+    val batch) is one epoch without improvement, as in legacy, not an immediate stop."""
+    values = [0.5, float("nan"), 0.6, 0.6, 0.6, 0.6, 0.6, 0.6]
+    legacy, ours = _legacy_and_fit_stops(monkeypatch, tmp_path, caplog, values, patience=2)
+
+    # Epoch 1 (NaN) counts 1, epoch 2 improves and resets, epochs 3 and 4 exhaust patience.
+    assert ours[0] == [0, 1, 2, 3, 4]
+    assert ours[0] == legacy[0]
+    assert ours[1] == legacy[1]
+    assert len(ours[1]) == 1
 
 
 def test_early_stopping_rejects_non_positive_patience(monkeypatch, tmp_path):

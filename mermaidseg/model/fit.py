@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import lightning as L
 import torch
@@ -42,6 +43,30 @@ def trainer_precision(
     if not use_amp:
         return "32-true"
     return "bf16-mixed" if dtype == torch.bfloat16 else "16-mixed"
+
+
+class _LegacyEarlyStopping(EarlyStopping):
+    """``EarlyStopping`` that logs ``train_model``'s INFO line when it stops training.
+
+    Lightning's own message needs ``verbose=True``, which is left off so only this line
+    appears. With ``check_finite=False`` and no thresholds, Lightning 2.6.6 stops only when
+    a non-improving validation brings ``wait_count`` up to ``patience``, so a
+    ``wait_count`` that just grew to ``patience`` or more is this callback's stop.
+    """
+
+    def __init__(self, metric_name: str, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.metric_name = metric_name
+
+    def on_validation_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        wait_before = self.wait_count
+        super().on_validation_end(trainer, pl_module)
+        if self.wait_count > wait_before and self.wait_count >= self.patience:
+            logging.info(
+                "Early stopping triggered: no '%s' improvement for %d epoch(s).",
+                self.metric_name,
+                self.patience,
+            )
 
 
 def fit(
@@ -130,12 +155,17 @@ def fit(
     reporter = EpochReporter(logger, timing)
     trainer_callbacks: list[Callback] = [timing, reporter, LoadFailureGuard(max_load_failure_rate)]
     if early_stopping:
+        metric_name = canonical_metric_name(metric_of_interest)
         trainer_callbacks.append(
-            EarlyStopping(
+            _LegacyEarlyStopping(
+                metric_name,
                 monitor=module.monitor_key,
-                mode=metric_direction(canonical_metric_name(metric_of_interest)),
+                mode=metric_direction(metric_name),
                 patience=early_stopping_patience,
                 min_delta=early_stopping_min_delta,
+                # Legacy train_model counted a NaN as an epoch without improvement; the
+                # default check_finite=True would stop on it at once.
+                check_finite=False,
                 check_on_train_epoch_end=False,
             )
         )
