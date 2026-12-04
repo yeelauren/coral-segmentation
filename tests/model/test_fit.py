@@ -287,6 +287,22 @@ def test_fit_rejects_a_list_of_batches_as_a_loader(monkeypatch, tmp_path, where)
         )
 
 
+@pytest.mark.parametrize("field", ["iters", "iters_val"])
+def test_fit_rejects_zero_iterations(monkeypatch, tmp_path, field):
+    """0 iterations is an error, as in legacy _run_epoch, not "the whole loader"."""
+    kwargs = {"iters": 1, "iters_val": 1, field: 0}
+    meta = _meta(monkeypatch, epochs=1, **kwargs)
+    role = "train" if field == "iters" else "val"
+    with pytest.raises(ValueError, match=f"iterations_per_{role}_epoch must be > 0"):
+        fit(
+            meta,
+            _evaluator(),
+            _batches(1, seed=1),
+            _batches(1, seed=2),
+            checkpoint_dir=str(tmp_path),
+        )
+
+
 def test_fit_rejects_logger_checkpoint_dir_mismatch(monkeypatch, tmp_path):
     meta = _meta(monkeypatch, iters=1, epochs=1)
     with pytest.raises(ValueError, match="checkpoint_dir"):

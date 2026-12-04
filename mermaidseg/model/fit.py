@@ -122,8 +122,9 @@ def fit(
 
     Raises:
         TypeError: a loader is a list or tuple (of batches).
-        ValueError: the logger's ``checkpoint_dir`` differs from ``checkpoint_dir``, or
-            early stopping has a patience below 1.
+        ValueError: ``iterations_per_train_epoch`` or ``iterations_per_val_epoch`` is set
+            but not positive, the logger's ``checkpoint_dir`` differs from
+            ``checkpoint_dir``, or early stopping has a patience below 1.
     """
     # Pair names and loaders here, by name, so a caller can't mislabel per-dataset metrics.
     val_loader_names = sorted(dataset_val_loaders or {})
@@ -146,7 +147,14 @@ def fit(
         raise ValueError("early_stopping_patience must be > 0 when early_stopping is enabled.")
 
     epochs = epochs or meta_model.training_kwargs.epochs
-    iters = meta_model.iterations_per_train_epoch or len(train_loader)
+    iters = meta_model.iterations_per_train_epoch
+    if iters is None:
+        iters = len(train_loader)
+    iters_val = meta_model.iterations_per_val_epoch
+    # As legacy _run_epoch: 0 is an error, not "the whole loader".
+    for role, value in (("train", iters), ("val", iters_val)):
+        if value is not None and value <= 0:
+            raise ValueError(f"iterations_per_{role}_epoch must be > 0.")
     save_full_state_dict = bool(logger.save_full_state_dict) if logger is not None else False
 
     module = SegmentationModule(
@@ -204,7 +212,7 @@ def fit(
         check_val_every_n_epoch=None,
         val_check_interval=iters,
         # 1.0 runs every loader to its end, as _run_epoch does when the setting is unset.
-        limit_val_batches=meta_model.iterations_per_val_epoch or 1.0,
+        limit_val_batches=1.0 if iters_val is None else iters_val,
         num_sanity_val_steps=0,
         callbacks=trainer_callbacks,
     )
