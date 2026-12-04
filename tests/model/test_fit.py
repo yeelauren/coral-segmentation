@@ -175,9 +175,19 @@ class _Probe(L.Callback):
 
 
 def _metric_sequence(monkeypatch, values: list[float]) -> None:
-    """Make the monitored metric take ``values``, one per validation, in order."""
+    """Make the monitored metric take ``values``, one per validation, in order.
+
+    Running out raises ``AssertionError``: a ``StopIteration`` would be swallowed by
+    Lightning's loops and hide an extra validation.
+    """
     it = iter(values)
-    monkeypatch.setattr(lightning_module, "extract_metric_value", lambda *a, **k: next(it))
+
+    def next_value(*args, **kwargs) -> float:
+        value = next(it, None)
+        assert value is not None, f"more validations than the {len(values)} expected"
+        return value
+
+    monkeypatch.setattr(lightning_module, "extract_metric_value", next_value)
 
 
 # --- wiring --------------------------------------------------------------------------------
