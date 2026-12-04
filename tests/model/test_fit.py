@@ -562,4 +562,13 @@ def test_ckpt_loads_with_weights_only(monkeypatch, tmp_path):
     ckpt = torch.load(_ckpt(tmp_path, 0), weights_only=True)
     assert set(ckpt) >= {"scheduler_state", "warmup_state", "best_monitor", "batches_seen"}
     assert ckpt["scheduler_state"] is not None
-    assert any("EarlyStopping" in key for key in ckpt["callbacks"])
+
+
+def test_early_stopping_state_key_is_fixed(monkeypatch, tmp_path):
+    """The early-stopping state is saved under Lightning's stock ``EarlyStopping`` key, not
+    one derived from our subclass's name, so renaming the class can't drop it on resume."""
+    _resume_fit(monkeypatch, tmp_path, epochs=1, metrics=_RESUME_METRIC[:1])
+    ckpt = torch.load(_ckpt(tmp_path, 0), weights_only=True)
+    key = "EarlyStopping{'monitor': 'validation/miou', 'mode': 'max'}"
+    assert key in ckpt["callbacks"]
+    assert ckpt["callbacks"][key]["patience"] == 3

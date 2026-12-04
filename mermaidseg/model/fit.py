@@ -58,6 +58,12 @@ class _LegacyEarlyStopping(EarlyStopping):
         super().__init__(**kwargs)
         self.metric_name = metric_name
 
+    @property
+    def state_key(self) -> str:
+        # Lightning derives the key from the class name; pin it to stock EarlyStopping's
+        # format so renaming this class can't orphan the saved state on resume.
+        return f"EarlyStopping{({'monitor': self.monitor, 'mode': self.mode})!r}"
+
     def on_validation_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         wait_before = self.wait_count
         super().on_validation_end(trainer, pl_module)
