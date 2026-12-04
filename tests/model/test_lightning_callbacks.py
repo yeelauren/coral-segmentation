@@ -6,6 +6,7 @@ Runs offline on CPU with a tiny stub model; each test builds its ``Trainer`` inl
 
 from __future__ import annotations
 
+import time
 import types
 
 import lightning as L
@@ -391,3 +392,34 @@ def test_timing_fills_last_epoch(monkeypatch):
     parts = last["train/data_loading_sec"] + last["train/forward_sec"] + last["train/backward_sec"]
     assert last["train/time_taken"] >= parts + last["validation/time_taken"]
     assert last["train/samples_per_sec"] == pytest.approx(2 * BATCH_SIZE / last["train/time_taken"])
+
+
+def test_forward_sec_leaves_out_metric_bookkeeping(monkeypatch):
+    """Legacy ``train/forward_sec`` covers forward and loss only; the running-loss
+    ``.item()`` and ``accumulate_metrics`` fall in no bucket. ``training_step`` runs them
+    before backward, inside ``EpochTiming``'s forward window, so they must be taken out."""
+    iters, sleep_sec = 2, 0.25
+    accumulate = MetaModel.accumulate_metrics
+
+    def slow_accumulate(self, evaluator, step):
+        if self.model.training:  # training batches only; validation isn't timed here
+            time.sleep(sleep_sec)
+        return accumulate(self, evaluator, step)
+
+    monkeypatch.setattr(MetaModel, "accumulate_metrics", slow_accumulate)
+    timing, _ = _fit_reporter(
+        monkeypatch,
+        iters=iters,
+        epochs=1,
+        logger=None,
+        scheduler=False,
+        train=_batches(iters, seed=1),
+        val=_batches(1, seed=2),
+    )
+    last = timing.last_epoch
+    # The sleeps happened inside the epoch...
+    assert last["train/time_taken"] >= iters * sleep_sec
+    # ...but in no timing bucket.
+    assert last["train/forward_sec"] < sleep_sec
+    loop = last["train/data_loading_sec"] + last["train/forward_sec"] + last["train/backward_sec"]
+    assert loop < sleep_sec

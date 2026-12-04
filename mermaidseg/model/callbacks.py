@@ -18,7 +18,7 @@ import numpy as np
 import torch
 from numpy.typing import NDArray
 
-from mermaidseg.model.lightning_module import SegmentationModule
+from mermaidseg.model.lightning_module import DEVICE_SYNC, SegmentationModule
 
 if TYPE_CHECKING:
     from mermaidseg.logger import Logger
@@ -164,12 +164,6 @@ class LoadFailureGuard(L.Callback):
         self._failures_before = _loader_load_failure_count(loader)
 
 
-_DEVICE_SYNC: dict[str, Callable[[], None]] = {
-    "cuda": torch.cuda.synchronize,
-    "mps": torch.mps.synchronize,
-}
-
-
 class EpochTiming(L.Callback):
     """Per-epoch timing with ``train_model``'s keys, in ``last_epoch`` after each validation.
 
@@ -178,7 +172,9 @@ class EpochTiming(L.Callback):
       counted: it also holds the reporting and checkpoint callbacks, which run after this
       one.
     - ``train/forward_sec``: batch start to backward (forward and loss), or to batch end
-      for a batch the module skipped before backward.
+      for a batch the module skipped before backward, minus the module's
+      ``batch_bookkeeping_sec`` (the running-loss ``.item()`` and metric accumulation),
+      which legacy ``_run_epoch`` counts in no bucket.
     - ``train/backward_sec``: backward to batch end (backward, clipping, optimizer step).
     - ``train/time_taken``: the epoch's wall time including validation, from the end of the
       previous validation (or the start of training).
@@ -212,7 +208,7 @@ class EpochTiming(L.Callback):
         return time.perf_counter()
 
     def on_train_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
-        self._sync = _DEVICE_SYNC.get(pl_module.device.type)
+        self._sync = DEVICE_SYNC.get(pl_module.device.type)
         now = self._now()
         self._epoch_start = now
         self._batch_end = now
@@ -223,21 +219,24 @@ class EpochTiming(L.Callback):
     ) -> None:
         now = self._now()
         if self._batch_end is not None:
+            # Unlike legacy, this window also holds Lightning moving the batch to the
+            # device (legacy moves it after its data timer stops), so it runs slightly
+            # higher.
             self._data += now - self._batch_end
         self._batch_start = now
         self._backward_start = None
 
     def on_before_backward(
-        self, trainer: L.Trainer, pl_module: L.LightningModule, loss: torch.Tensor
+        self, trainer: L.Trainer, pl_module: SegmentationModule, loss: torch.Tensor
     ) -> None:
         now = self._now()
-        self._forward += now - self._batch_start
+        self._forward += now - self._batch_start - pl_module.batch_bookkeeping_sec
         self._backward_start = now
 
     def on_train_batch_end(
         self,
         trainer: L.Trainer,
-        pl_module: L.LightningModule,
+        pl_module: SegmentationModule,
         outputs: Any,
         batch: Any,
         batch_idx: int,
@@ -245,7 +244,7 @@ class EpochTiming(L.Callback):
         now = self._now()
         if self._backward_start is None:
             # training_step returned None (empty batch or non-finite loss): no backward.
-            self._forward += now - self._batch_start
+            self._forward += now - self._batch_start - pl_module.batch_bookkeeping_sec
         else:
             self._backward += now - self._backward_start
         self._batch_end = now

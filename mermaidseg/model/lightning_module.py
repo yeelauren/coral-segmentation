@@ -10,6 +10,7 @@ here keys off Lightning's ``global_step`` or ``current_epoch``.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -27,6 +28,12 @@ from mermaidseg.model.metric_policy import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Waits for queued kernels, so a timestamp counts async CUDA/MPS work where it runs.
+DEVICE_SYNC: dict[str, Callable[[], None]] = {
+    "cuda": torch.cuda.synchronize,
+    "mps": torch.mps.synchronize,
+}
 
 
 @dataclass
@@ -135,6 +142,9 @@ class SegmentationModule(L.LightningModule):
 
         self.batches_seen = 0
         self.samples_this_epoch = 0
+        # Seconds this training batch spent on loss and metric bookkeeping; EpochTiming
+        # leaves it out of train/forward_sec.
+        self.batch_bookkeeping_sec = 0.0
         # Set when this batch's optimizer step didn't apply, so warmup doesn't advance.
         self._step_skipped = False
         self.last_record: EpochRecord | None = None
@@ -282,9 +292,16 @@ class SegmentationModule(L.LightningModule):
         # with autocast disabled.
         return self.meta_model.step_outputs(images, source_labels, forward_autocast=False)
 
+    def _synced_now(self) -> float:
+        sync = DEVICE_SYNC.get(self.device.type)
+        if sync is not None:
+            sync()
+        return time.perf_counter()
+
     def training_step(self, batch: Any, batch_idx: int) -> torch.Tensor | None:
         # Count first: empty and non-finite batches still use up a batch of our epoch.
         self.batches_seen += 1
+        self.batch_bookkeeping_sec = 0.0
         if self.batches_seen >= self.total_epochs * self.iters_per_train_epoch:
             self.trainer.should_stop = True
 
@@ -296,9 +313,13 @@ class SegmentationModule(L.LightningModule):
             logger.warning("train_epoch: skipping non-finite loss (value=%s)", step.loss.item())
             self._step_skipped = True
             return None
+        # Legacy _run_epoch times none of this bookkeeping (it runs after the optimizer
+        # step there); here it runs before backward, so time it for EpochTiming to remove.
+        start = self._synced_now()
         self._train_loss.add(step)
         self.samples_this_epoch += step.target_labels.size(0)
         self.meta_model.accumulate_metrics(self.evaluator, step)
+        self.batch_bookkeeping_sec = self._synced_now() - start
         return step.loss
 
     def on_validation_start(self) -> None:
