@@ -12,6 +12,7 @@ import types
 import lightning as L
 import pytest
 import torch
+from lightning.pytorch.loggers import Logger
 from torch import nn
 
 import mermaidseg.model.lightning_module as lightning_module
@@ -453,3 +454,55 @@ def test_concept_bottleneck_mode_reports_concept_metrics(monkeypatch):
     assert set(record.train_metrics) == set(legacy_metrics)
     assert set(record.val_metrics) == set(legacy_metrics)
     assert record.val_metrics == pytest.approx(legacy_metrics)
+
+
+class _RecordingLightningLogger(Logger):
+    """A Lightning logger that records every metric Lightning hands it."""
+
+    def __init__(self):
+        super().__init__()
+        self.keys: set[str] = set()
+
+    @property
+    def name(self) -> str:
+        return "recording"
+
+    @property
+    def version(self) -> int:
+        return 0
+
+    def log_hyperparams(self, params, *args, **kwargs) -> None:
+        pass
+
+    def log_metrics(self, metrics, step=None) -> None:
+        self.keys.update(metrics)
+
+
+def test_monitor_value_feeds_callbacks_not_loggers(monkeypatch):
+    """``self.log`` of the monitored value is for EarlyStopping only; MLflow logging goes
+    through EpochReporter, so a Trainer logger must not see it."""
+    torch.manual_seed(0)
+    meta = _make_meta(monkeypatch, iters_train=1, iters_val=1)
+    module = _module(meta, _evaluator(), iters=1, epochs=2)
+    recording = _RecordingLightningLogger()
+    trainer = L.Trainer(
+        accelerator="cpu",
+        devices=1,
+        precision="32-true",
+        logger=recording,
+        log_every_n_steps=1,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        max_epochs=-1,
+        max_steps=-1,
+        check_val_every_n_epoch=None,
+        val_check_interval=1,
+        limit_val_batches=1,
+        num_sanity_val_steps=0,
+    )
+    trainer.fit(
+        module, train_dataloaders=_Batches(_batches(1)), val_dataloaders=_Batches(_batches(1))
+    )
+    assert "validation/miou" in trainer.callback_metrics
+    assert "validation/miou" not in recording.keys

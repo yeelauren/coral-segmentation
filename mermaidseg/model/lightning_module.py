@@ -389,7 +389,8 @@ class SegmentationModule(L.LightningModule):
         )
         self._train_loss = _RunningLoss()
         self.samples_this_epoch = 0
-        self.log(self.monitor_key, monitor_value)
+        # For EarlyStopping only: EpochReporter does the MLflow logging.
+        self.log(self.monitor_key, monitor_value, logger=False)
 
     def _step_scheduler(self, monitor_value: float) -> None:
         """Step the main scheduler once per our epoch, only after warmup, as
