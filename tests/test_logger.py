@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
@@ -605,6 +606,100 @@ class TestSaveModelCheckpoint:
         ckpt = torch.load(ckpt_file, weights_only=False)
         assert ckpt["excludes_frozen_params"] is False
         assert set(ckpt["model_state_dict"].keys()) == set(meta.model.state_dict().keys())
+
+    @staticmethod
+    def _exported(tmp_path, run_name: str, epoch: int, payload: bytes) -> str:
+        """Write a stand-in for the ``.ckpt`` ``CheckpointExport`` writes."""
+        run_dir = tmp_path / "model_checkpoints" / run_name
+        run_dir.mkdir(parents=True, exist_ok=True)
+        path = run_dir / f"model_epoch{epoch}.ckpt"
+        path.write_bytes(payload)
+        return f"{tmp_path}/model_checkpoints/{run_name}/model_epoch{epoch}.ckpt"
+
+    def test_logger_full_checkpoint_path_uploads_file_as_is(
+        self, tmp_mlflow_uri, tmp_path, make_config
+    ):
+        meta = FakeMetaModel(run_name="exported", freeze_backbone=True)
+        lgr = Logger(config=make_config(), meta_model=meta, checkpoint_dir=str(tmp_path))
+        payload = b"lightning checkpoint bytes \x00\x01"
+        path = self._exported(tmp_path, "exported", 3, payload)
+
+        lgr.save_model_checkpoint(
+            meta, epoch=3, metrics_dict={"loss": 0.2}, full_checkpoint_path=path
+        )
+
+        client = mlflow.tracking.MlflowClient()
+        checkpoints = {a.path for a in client.list_artifacts(lgr.mlflow_run_id, "checkpoints")}
+        assert checkpoints == {"checkpoints/model_epoch3.ckpt"}
+        uploaded = client.download_artifacts(
+            lgr.mlflow_run_id, "checkpoints/model_epoch3.ckpt", str(tmp_path / "dl")
+        )
+        with open(uploaded, "rb") as f:
+            assert f.read() == payload
+        # No legacy dict written next to it.
+        assert os.listdir(tmp_path / "model_checkpoints" / "exported") == ["model_epoch3.ckpt"]
+
+        # The rest is unchanged: metrics, tags and the lean best-model snapshot.
+        run = mlflow.get_run(lgr.mlflow_run_id)
+        assert run.data.metrics["checkpoint/loss"] == pytest.approx(0.2)
+        assert run.data.metrics["best_model/loss"] == pytest.approx(0.2)
+        assert run.data.tags["best_model_logged"] == "true"
+        assert run.data.tags["best_model_epoch"] == "3"
+        best = {a.path for a in client.list_artifacts(lgr.mlflow_run_id, "best-model")}
+        assert best == {"best-model/model.pt", "best-model/metadata.json"}
+        best_pt = torch.load(
+            client.download_artifacts(
+                lgr.mlflow_run_id, "best-model/model.pt", str(tmp_path / "dl")
+            ),
+            weights_only=False,
+        )
+        assert best_pt["epoch"] == 3
+        assert best_pt["excludes_frozen_params"] is True
+        assert set(best_pt["model_state_dict"]) == {"1.weight", "1.bias"}
+        assert "optimizer_state_dict" not in best_pt
+
+    def test_full_checkpoint_path_rotation_keeps_the_best(
+        self, tmp_mlflow_uri, tmp_path, make_config
+    ):
+        meta = FakeMetaModel(run_name="exported-rotate")
+        lgr = Logger(
+            config=make_config(logger={"keep_last_n_checkpoints": 2}),
+            meta_model=meta,
+            checkpoint_dir=str(tmp_path),
+        )
+        for epoch in (1, 2, 3, 4):
+            path = self._exported(tmp_path, "exported-rotate", epoch, b"x")
+            lgr.save_model_checkpoint(
+                meta,
+                epoch=epoch,
+                metrics_dict={"loss": 0.5},
+                is_best=epoch == 1,
+                full_checkpoint_path=path,
+            )
+
+        names = set(os.listdir(tmp_path / "model_checkpoints" / "exported-rotate"))
+        assert names == {"model_epoch1.ckpt", "model_epoch3.ckpt", "model_epoch4.ckpt"}
+        client = mlflow.tracking.MlflowClient()
+        assert len(client.list_artifacts(lgr.mlflow_run_id, "checkpoints")) == 4
+
+    def test_full_checkpoint_path_removed_when_local_disabled(
+        self, tmp_mlflow_uri, tmp_path, make_config
+    ):
+        meta = FakeMetaModel(run_name="exported-no-local")
+        lgr = Logger(
+            config=make_config(logger={"save_local_checkpoints": False}),
+            meta_model=meta,
+            checkpoint_dir=str(tmp_path),
+        )
+        path = self._exported(tmp_path, "exported-no-local", 1, b"x")
+        lgr.save_model_checkpoint(
+            meta, epoch=1, metrics_dict={"loss": 0.5}, full_checkpoint_path=path
+        )
+
+        assert not os.path.exists(path)
+        client = mlflow.tracking.MlflowClient()
+        checkpoints = {a.path for a in client.list_artifacts(lgr.mlflow_run_id, "checkpoints")}
+        assert checkpoints == {"checkpoints/model_epoch1.ckpt"}
 
 
 # ===================================================================

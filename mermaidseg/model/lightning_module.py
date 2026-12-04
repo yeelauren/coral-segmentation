@@ -17,6 +17,7 @@ from typing import Any
 import lightning as L
 import torch
 
+from mermaidseg.model.checkpoint import frozen_param_names, normalize_state_dict_keys
 from mermaidseg.model.eval import Evaluator
 from mermaidseg.model.meta import MetaModel, StepOutputs
 from mermaidseg.model.metric_policy import (
@@ -71,12 +72,36 @@ def _with_loss_components(metrics: dict, components: dict[str, float]) -> dict:
     return {**metrics, **{f"loss/{name}": value for name, value in components.items()}}
 
 
+_MODEL_PREFIX = "model."
+
+
+def _normalize_module_keys(state_dict: dict[str, Any]) -> dict[str, Any]:
+    """Apply ``normalize_state_dict_keys`` to the ``model.`` entries of a module state dict.
+
+    Its ``encoder.model.`` rule matches at the start of a key, so it runs on the model's
+    own keys, without this module's ``model.`` prefix.
+    """
+    normalized: dict[str, Any] = {}
+    for key, value in state_dict.items():
+        if key.startswith(_MODEL_PREFIX):
+            ((inner, value),) = normalize_state_dict_keys(
+                {key[len(_MODEL_PREFIX) :]: value}
+            ).items()
+            key = _MODEL_PREFIX + inner
+        normalized[key] = value
+    return normalized
+
+
 class SegmentationModule(L.LightningModule):
     """Trains a ``MetaModel`` under a Lightning ``Trainer`` with ``train_model``'s
     semantics.
 
     Validation dataloader 0 is the combined val loader; index ``i >= 1`` is
     ``val_loader_names[i - 1]``.
+
+    Checkpoints drop the frozen params from ``state_dict`` unless ``save_full_state_dict``,
+    and carry the resume state Lightning doesn't own: ``batches_seen``, the main and warmup
+    scheduler states and the best monitored value.
     """
 
     def __init__(
@@ -89,6 +114,7 @@ class SegmentationModule(L.LightningModule):
         metric_of_interest: str = "miou",
         min_delta: float = 0.0,
         val_loader_names: Sequence[str] = (),
+        save_full_state_dict: bool = False,
     ) -> None:
         super().__init__()
         if iters_per_train_epoch <= 0:
@@ -102,6 +128,7 @@ class SegmentationModule(L.LightningModule):
         self.metric_of_interest = metric_of_interest
         self.min_delta = min_delta
         self.val_loader_names = list(val_loader_names)
+        self.save_full_state_dict = save_full_state_dict
         self._metric_name = canonical_metric_name(metric_of_interest)
         self._direction = metric_direction(self._metric_name)
         self.best_monitor = float("inf") if self._direction == "min" else float("-inf")
@@ -121,6 +148,59 @@ class SegmentationModule(L.LightningModule):
     @property
     def monitor_key(self) -> str:
         return f"validation/{self._metric_name}"
+
+    def _dropped_keys(self) -> set[str]:
+        """State-dict keys a checkpoint of this module leaves out: the frozen params."""
+        return set() if self.save_full_state_dict else frozen_param_names(self)
+
+    @property
+    def strict_loading(self) -> bool:
+        """False when this module's checkpoints drop frozen params, so Lightning loads them
+        with ``strict=False``. ``on_load_checkpoint`` checks the keys itself, so a mismatch
+        beyond the frozen params still fails."""
+        return not self._dropped_keys()
+
+    def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        dropped = self._dropped_keys()
+        checkpoint["state_dict"] = {
+            key: value for key, value in checkpoint["state_dict"].items() if key not in dropped
+        }
+        checkpoint["excludes_frozen_params"] = bool(dropped)
+        checkpoint["batches_seen"] = self.batches_seen
+        meta = self.meta_model
+        checkpoint["scheduler_state"] = (
+            meta.scheduler.state_dict() if meta.scheduler is not None else None
+        )
+        checkpoint["warmup_state"] = meta.warmup_state_dict()
+        checkpoint["best_monitor"] = self.best_monitor
+
+    def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Normalise PEFT key nesting, check the keys, and restore the resume state.
+
+        Runs before Lightning loads ``state_dict`` (and before ``load_from_checkpoint``
+        does). Raises if the checkpoint has keys this module lacks, or lacks keys other
+        than the frozen params it says it dropped.
+        """
+        state_dict = _normalize_module_keys(checkpoint["state_dict"])
+        expected = set(self.state_dict())
+        allowed_missing = (
+            frozen_param_names(self) if checkpoint.get("excludes_frozen_params") else set()
+        )
+        missing = sorted(expected - set(state_dict) - allowed_missing)
+        unexpected = sorted(set(state_dict) - expected)
+        if missing or unexpected:
+            raise RuntimeError(
+                "Checkpoint state_dict doesn't match this module beyond its frozen params: "
+                f"missing {missing}, unexpected {unexpected}."
+            )
+        checkpoint["state_dict"] = state_dict
+
+        self.batches_seen = int(checkpoint["batches_seen"])
+        self.best_monitor = float(checkpoint["best_monitor"])
+        meta = self.meta_model
+        if meta.scheduler is not None and checkpoint["scheduler_state"] is not None:
+            meta.scheduler.load_state_dict(checkpoint["scheduler_state"])
+        meta.load_warmup_state_dict(checkpoint["warmup_state"])
 
     def configure_optimizers(self) -> torch.optim.Optimizer:
         # The schedulers stay with the module, not Lightning: warmup steps per applied

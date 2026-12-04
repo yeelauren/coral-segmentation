@@ -1,4 +1,5 @@
-"""``LoadFailureGuard``: ``train_model``'s per-epoch load-failure check under Lightning.
+"""``LoadFailureGuard``, ``EpochTiming`` and ``EpochReporter``: ``train_model``'s
+per-epoch load-failure check, timing and MLflow reporting under Lightning.
 
 Runs offline on CPU with a tiny stub model; each test builds its ``Trainer`` inline.
 """
@@ -8,16 +9,18 @@ from __future__ import annotations
 import types
 
 import lightning as L
+import numpy as np
 import pytest
 import torch
 from torch import nn
 
 import mermaidseg.model.models as models_mod
 from mermaidseg.io import ConfigDict
-from mermaidseg.model.callbacks import LoadFailureGuard
+from mermaidseg.model.callbacks import EpochReporter, EpochTiming, LoadFailureGuard
 from mermaidseg.model.eval import Evaluator
 from mermaidseg.model.lightning_module import SegmentationModule
 from mermaidseg.model.meta import MetaModel
+from mermaidseg.model.train import train_model
 
 NUM_CLASSES = 3
 SIZE = 8
@@ -173,3 +176,218 @@ def test_guard_disabled_with_none(monkeypatch):
         module, train_dataloaders=_Loader([1, 1]), val_dataloaders=_Loader([0], seed=1)
     )
     assert validations.count == 1
+
+
+# --- EpochTiming and EpochReporter -------------------------------------------------------
+
+# Wall-clock keys: present in both engines, but their values differ run to run.
+_TIMING_KEYS = {
+    "train/data_loading_sec",
+    "train/forward_sec",
+    "train/backward_sec",
+    "train/time_taken",
+    "train/samples_per_sec",
+    "train/data_loading_pct",
+    "train/gpu_peak_memory_mb",
+    "train/total_training_sec",
+    "validation/time_taken",
+}
+
+
+class _Batches:
+    """A sized iterable of prebuilt batches (not a ``DataLoader``, not a ``list``)."""
+
+    def __init__(self, batches: list):
+        self.batches = batches
+
+    def __iter__(self):
+        return iter(self.batches)
+
+    def __len__(self) -> int:
+        return len(self.batches)
+
+
+def _batches(n: int, *, seed: int) -> _Batches:
+    gen = torch.Generator().manual_seed(seed)
+    return _Batches(
+        [
+            (
+                torch.randn(BATCH_SIZE, 3, SIZE, SIZE, generator=gen),
+                torch.randint(0, NUM_CLASSES, (BATCH_SIZE, SIZE, SIZE), generator=gen),
+            )
+            for _ in range(n)
+        ]
+    )
+
+
+class _RecordingLogger:
+    """The parts of ``Logger`` that ``train_model`` and ``EpochReporter`` touch; keeps
+    every ``log`` call in order."""
+
+    log_epochs = 1
+    log_checkpoint = None
+
+    def __init__(self):
+        self.calls: list[tuple[int, dict]] = []
+
+    def log(self, metrics: dict, step: int) -> None:
+        self.calls.append((step, dict(metrics)))
+
+    def save_model_checkpoint(self, *args, **kwargs) -> None:
+        pass
+
+
+def _reporting_meta(monkeypatch, *, iters: int, epochs: int, scheduler: bool) -> MetaModel:
+    monkeypatch.setattr(models_mod, "HeadStub", _Head, raising=False)
+    cfg: dict = {
+        "training_mode": "standard",
+        "epochs": epochs,
+        "iterations_per_train_epoch": iters,
+        "iterations_per_val_epoch": 1,
+        "loss": {"type": "CrossEntropyLoss", "ignore_index": 0},
+        "optimizer": {"type": "AdamW", "lr": 1e-2},
+    }
+    if scheduler:
+        cfg["scheduler"] = {"type": "PolynomialLR", "total_iters": 4, "power": 1, "warmup_iters": 1}
+    return MetaModel(
+        run_name="lightning-reporter-test",
+        num_classes=NUM_CLASSES,
+        model_kwargs=ConfigDict({"name": "HeadStub"}),
+        device="cpu",
+        training_kwargs=ConfigDict(cfg),
+    )
+
+
+def _fit_reporter(monkeypatch, *, iters, epochs, logger, scheduler, train, val, names=()):
+    torch.manual_seed(0)
+    meta = _reporting_meta(monkeypatch, iters=iters, epochs=epochs, scheduler=scheduler)
+    module = SegmentationModule(
+        meta,
+        Evaluator(num_classes=NUM_CLASSES, device="cpu"),
+        iters_per_train_epoch=iters,
+        total_epochs=epochs,
+        val_loader_names=names,
+    )
+    timing = EpochTiming()
+    reporter = EpochReporter(logger, timing)
+    # fit() puts EpochTiming first, so its last_epoch is complete when the reporter reads it.
+    _trainer(iters=iters, callbacks=[timing, reporter]).fit(
+        module, train_dataloaders=train, val_dataloaders=val
+    )
+    return timing, reporter
+
+
+def test_reporter_keys_and_steps_match_legacy(monkeypatch):
+    iters, epochs = 2, 2
+    train = _batches(iters, seed=1)
+    combined, val_a, val_b = _batches(1, seed=2), _batches(1, seed=3), _batches(1, seed=4)
+
+    torch.manual_seed(0)
+    legacy = _reporting_meta(monkeypatch, iters=iters, epochs=epochs, scheduler=True)
+    legacy_logger = _RecordingLogger()
+    train_model(
+        legacy,
+        Evaluator(num_classes=NUM_CLASSES, device="cpu"),
+        train,
+        combined,
+        dataset_val_loaders={"b": val_b, "a": val_a},
+        logger=legacy_logger,
+    )
+
+    logger = _RecordingLogger()
+    _fit_reporter(
+        monkeypatch,
+        iters=iters,
+        epochs=epochs,
+        logger=logger,
+        scheduler=True,
+        train=train,
+        val=[combined, val_b, val_a],
+        names=["b", "a"],  # unsorted: the reporter logs per-dataset metrics by name, as legacy
+    )
+
+    def pairs(calls):
+        return {(key, step) for step, metrics in calls for key in metrics}
+
+    assert pairs(logger.calls) == pairs(legacy_logger.calls)
+    # Same log calls, in the same order, each with the same keys in the same order.
+    assert [(s, list(m)) for s, m in logger.calls] == [(s, list(m)) for s, m in legacy_logger.calls]
+    assert ("train/lr", 1) in pairs(logger.calls)
+    assert ("validation/a/miou", 0) in pairs(logger.calls)
+    assert ("train/total_training_sec", epochs - 1) in pairs(logger.calls)
+    assert ("train/total_training_sec", 0) not in pairs(logger.calls)
+
+    compared = 0
+    for (_, ours), (_, theirs) in zip(logger.calls, legacy_logger.calls, strict=True):
+        for key, value in ours.items():
+            if key in _TIMING_KEYS:
+                continue
+            assert np.asarray(value) == pytest.approx(
+                np.asarray(theirs[key]), rel=1e-5, nan_ok=True
+            ), key
+            compared += 1
+    assert compared > 20
+
+
+def test_reporter_skips_lr_without_scheduler(monkeypatch):
+    logger = _RecordingLogger()
+    _fit_reporter(
+        monkeypatch,
+        iters=2,
+        epochs=1,
+        logger=logger,
+        scheduler=False,
+        train=_batches(2, seed=1),
+        val=_batches(1, seed=2),
+    )
+    keys = {key for _, metrics in logger.calls for key in metrics}
+    assert "train/loss" in keys
+    assert "train/lr" not in keys
+
+
+def test_reporter_results_shape(monkeypatch):
+    _, reporter = _fit_reporter(
+        monkeypatch,
+        iters=2,
+        epochs=2,
+        logger=None,
+        scheduler=True,
+        train=_batches(2, seed=1),
+        val=_batches(1, seed=2),
+    )
+    assert sorted(reporter.results) == [0, 1]
+    assert set(reporter.results[0]) == {"train_metrics", "validation_metrics", "loss"}
+    assert isinstance(reporter.results[0]["loss"]["train/loss"], float)
+    assert "miou" in reporter.results[0]["validation_metrics"]
+    assert "loss/classification" in reporter.results[0]["train_metrics"]
+    assert "train/total_training_sec" in reporter.results[1]["loss"]
+
+
+def test_timing_fills_last_epoch(monkeypatch):
+    timing, _ = _fit_reporter(
+        monkeypatch,
+        iters=2,
+        epochs=1,
+        logger=None,
+        scheduler=False,
+        train=_batches(2, seed=1),
+        val=_batches(1, seed=2),
+    )
+    expected = {
+        "train/data_loading_sec",
+        "train/forward_sec",
+        "train/backward_sec",
+        "train/time_taken",
+        "train/samples_per_sec",
+        "train/data_loading_pct",
+        "validation/time_taken",
+    }
+    if torch.cuda.is_available():
+        expected.add("train/gpu_peak_memory_mb")
+    last = timing.last_epoch
+    assert set(last) == expected
+    assert all(value >= 0 for value in last.values())
+    # The epoch's wall time covers its training batches and its validation.
+    parts = last["train/data_loading_sec"] + last["train/forward_sec"] + last["train/backward_sec"]
+    assert last["train/time_taken"] >= parts + last["validation/time_taken"]
+    assert last["train/samples_per_sec"] == pytest.approx(2 * BATCH_SIZE / last["train/time_taken"])

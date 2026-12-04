@@ -21,6 +21,7 @@ import os
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -42,6 +43,7 @@ from mermaidseg.dataset_reconciliation.dataset_stats import (
     compute_train_summary,
     resolve_split_annotations,
 )
+from mermaidseg.model import checkpoint as checkpoint_io
 from mermaidseg.model.meta import MetaModel
 
 logger = logging.getLogger(__name__)
@@ -781,6 +783,7 @@ class Logger:
         epoch: int,
         metrics_dict: dict[str, float | np.ndarray],
         is_best: bool = True,
+        full_checkpoint_path: str | None = None,
     ):
         """Save a model checkpoint locally and/or to MLflow.
 
@@ -806,7 +809,20 @@ class Logger:
 
         Checkpoint files are named ``model_epoch{epoch}`` — resuming from a previous
         epoch will overwrite the file unless ``checkpoint_dir`` or ``run_name`` differs.
+
+        ``full_checkpoint_path`` is a checkpoint file already written (the Lightning
+        ``.ckpt`` from ``CheckpointExport``). That file is uploaded to ``checkpoints/`` as
+        is, instead of a dict built here. Local rotation, the ``checkpoint/*`` and
+        ``best_model/*`` metrics, the tags and the ``best-model/`` snapshot and metadata are
+        as above; the snapshot's weights come from ``meta_model_run.model``. With
+        ``save_local_checkpoints`` off, the file is deleted after the upload.
         """
+        if full_checkpoint_path is not None:
+            self._save_exported_checkpoint(
+                meta_model_run, epoch, metrics_dict, is_best, full_checkpoint_path
+            )
+            return
+
         timestamp = time.strftime("%Y%m%d%H%M%S")
 
         full_state_dict = meta_model_run.model.cpu().state_dict()
@@ -855,85 +871,158 @@ class Logger:
         else:
             logger.info("Local checkpoint saving disabled, skipping disk write")
 
-        if self._ensure_active_run():
+        def upload_checkpoint() -> None:
+            if local_checkpoint_saved:
+                mlflow.log_artifact(model_path, artifact_path="checkpoints")
+            else:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    tmp_path = os.path.join(tmpdir, os.path.basename(model_path))
+                    torch.save(checkpoint, tmp_path)  # type: ignore
+                    mlflow.log_artifact(tmp_path, artifact_path="checkpoints")
+
+        # Lean snapshot: everything in `checkpoint` except resume-only state
+        # (optimizer/scheduler), which already lives in checkpoints/.
+        best_checkpoint = {
+            k: v
+            for k, v in checkpoint.items()
+            if k not in ("optimizer_state_dict", "scheduler_state_dict", "warmup_state")
+        }
+        self._log_checkpoint_to_mlflow(
+            meta_model_run,
+            epoch,
+            metrics_dict,
+            is_best,
+            upload_checkpoint=upload_checkpoint,
+            best_checkpoint=best_checkpoint,
+            model_path=model_path,
+        )
+
+    def _save_exported_checkpoint(
+        self,
+        meta_model_run: MetaModel,
+        epoch: int,
+        metrics_dict: dict[str, float | np.ndarray],
+        is_best: bool,
+        path: str,
+    ) -> None:
+        """``save_model_checkpoint`` for a checkpoint file written elsewhere (``path``)."""
+        best_checkpoint: dict[str, Any] | None = None
+        if is_best:
+            # The same lean snapshot the dict path writes to best-model/model.pt.
+            model_state_dict, excludes_frozen_params = checkpoint_io.slim_state_dict(
+                meta_model_run.model, save_full=self.save_full_state_dict
+            )
+            best_checkpoint = {
+                "config": self.config,
+                "model_state_dict": model_state_dict,
+                "epoch": epoch,
+                "timestamp": time.strftime("%Y%m%d%H%M%S"),
+                "metrics": metrics_dict,
+                "excludes_frozen_params": excludes_frozen_params,
+            }
+        if self.save_local_checkpoints:
+            if is_best:
+                self._best_local_checkpoint_paths[meta_model_run.run_name] = path
+            self._prune_local_checkpoints(meta_model_run.run_name)
+
+        self._log_checkpoint_to_mlflow(
+            meta_model_run,
+            epoch,
+            metrics_dict,
+            is_best,
+            upload_checkpoint=lambda: mlflow.log_artifact(path, artifact_path="checkpoints"),
+            best_checkpoint=best_checkpoint,
+            model_path=path,
+        )
+
+        if not self.save_local_checkpoints:
             try:
-                if local_checkpoint_saved:
-                    mlflow.log_artifact(model_path, artifact_path="checkpoints")
-                else:
-                    with tempfile.TemporaryDirectory() as tmpdir:
-                        tmp_path = os.path.join(tmpdir, os.path.basename(model_path))
-                        torch.save(checkpoint, tmp_path)  # type: ignore
-                        mlflow.log_artifact(tmp_path, artifact_path="checkpoints")
+                os.remove(path)
+                logger.info("Local checkpoint saving disabled, removed %s", path)
+            except OSError as e:
+                logger.warning("Failed to remove local checkpoint %s: %s", path, e)
 
-                checkpoint_metrics = self._unpack_metrics(metrics_dict, key_prefix="checkpoint")
-                mlflow.log_metrics(checkpoint_metrics, step=epoch)
+    def _log_checkpoint_to_mlflow(
+        self,
+        meta_model_run: MetaModel,
+        epoch: int,
+        metrics_dict: dict[str, float | np.ndarray],
+        is_best: bool,
+        *,
+        upload_checkpoint: Callable[[], None],
+        best_checkpoint: dict[str, Any] | None,
+        model_path: str,
+    ) -> None:
+        """Upload a checkpoint to ``checkpoints/`` and log the checkpoint metrics; on
+        ``is_best`` also the lean ``best-model/`` snapshot (``best_checkpoint``), its
+        metadata, tags and metrics."""
+        if not self._ensure_active_run():
+            return
+        try:
+            upload_checkpoint()
 
-                if is_best:
-                    # Log a lean, resume-agnostic snapshot as a plain artifact instead of
-                    # mlflow.pytorch.log_model() which triggers an internal PostgreSQL
-                    # session flush on the SageMaker managed MLflow backend, re-inserting
-                    # already-committed metrics and causing UniqueViolation on metric_pk.
-                    # No optimizer/scheduler state (that lives in checkpoints/ for resume),
-                    # and always written under a fixed filename so repeated "new best" saves
-                    # overwrite in place instead of accumulating one file per epoch.
-                    scalar_metrics = {
-                        k: float(v)
-                        for k, v in metrics_dict.items()
-                        if not isinstance(v, np.ndarray)
-                    }
-                    # Lean snapshot: everything in `checkpoint` except resume-only state
-                    # (optimizer/scheduler), which already lives in checkpoints/.
-                    best_checkpoint = {
-                        k: v
-                        for k, v in checkpoint.items()
-                        if k not in ("optimizer_state_dict", "scheduler_state_dict", "warmup_state")
-                    }
-                    with tempfile.TemporaryDirectory() as tmpdir:
-                        best_pt = os.path.join(tmpdir, "model.pt")
-                        torch.save(best_checkpoint, best_pt)  # type: ignore
-                        mlflow.log_artifact(best_pt, artifact_path="best-model")
+            checkpoint_metrics = self._unpack_metrics(metrics_dict, key_prefix="checkpoint")
+            mlflow.log_metrics(checkpoint_metrics, step=epoch)
 
-                        metadata_path = os.path.join(tmpdir, "metadata.json")
-                        strict_clause = (
-                            ", strict=False)  # frozen backbone excluded — reload it "
-                            "separately per ckpt['config']['model']"
-                            if excludes_frozen_params
-                            else ")"
-                        )
-                        load_with = (
-                            "ckpt = torch.load('model.pt'); "
-                            f"model.load_state_dict(ckpt['model_state_dict']{strict_clause}"
-                        )
-                        with open(metadata_path, "w") as f:
-                            json.dump(
-                                {
-                                    "epoch": epoch,
-                                    "timestamp": timestamp,
-                                    "metrics": scalar_metrics,
-                                    "run_name": meta_model_run.run_name,
-                                    "model_class": meta_model_run.model.__class__.__name__,
-                                    "serialization": "pickle",
-                                    "excludes_frozen_params": excludes_frozen_params,
-                                    "load_with": load_with,
-                                },
-                                f,
-                                indent=2,
-                            )
-                        mlflow.log_artifact(metadata_path, artifact_path="best-model")
-                    mlflow.set_tag("best_model_logged", "true")
-                    mlflow.set_tag("best_model_epoch", str(epoch))
-                    mlflow.log_metrics(
-                        {f"best_model/{k}": v for k, v in scalar_metrics.items()},
-                        step=epoch,
+            if is_best:
+                # Log a lean, resume-agnostic snapshot as a plain artifact instead of
+                # mlflow.pytorch.log_model() which triggers an internal PostgreSQL
+                # session flush on the SageMaker managed MLflow backend, re-inserting
+                # already-committed metrics and causing UniqueViolation on metric_pk.
+                # No optimizer/scheduler state (that lives in checkpoints/ for resume),
+                # and always written under a fixed filename so repeated "new best" saves
+                # overwrite in place instead of accumulating one file per epoch.
+                scalar_metrics = {
+                    k: float(v) for k, v in metrics_dict.items() if not isinstance(v, np.ndarray)
+                }
+                assert best_checkpoint is not None
+                excludes_frozen_params = best_checkpoint["excludes_frozen_params"]
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    best_pt = os.path.join(tmpdir, "model.pt")
+                    torch.save(best_checkpoint, best_pt)  # type: ignore
+                    mlflow.log_artifact(best_pt, artifact_path="best-model")
+
+                    metadata_path = os.path.join(tmpdir, "metadata.json")
+                    strict_clause = (
+                        ", strict=False)  # frozen backbone excluded — reload it "
+                        "separately per ckpt['config']['model']"
+                        if excludes_frozen_params
+                        else ")"
                     )
+                    load_with = (
+                        "ckpt = torch.load('model.pt'); "
+                        f"model.load_state_dict(ckpt['model_state_dict']{strict_clause}"
+                    )
+                    with open(metadata_path, "w") as f:
+                        json.dump(
+                            {
+                                "epoch": epoch,
+                                "timestamp": best_checkpoint["timestamp"],
+                                "metrics": scalar_metrics,
+                                "run_name": meta_model_run.run_name,
+                                "model_class": meta_model_run.model.__class__.__name__,
+                                "serialization": "pickle",
+                                "excludes_frozen_params": excludes_frozen_params,
+                                "load_with": load_with,
+                            },
+                            f,
+                            indent=2,
+                        )
+                    mlflow.log_artifact(metadata_path, artifact_path="best-model")
+                mlflow.set_tag("best_model_logged", "true")
+                mlflow.set_tag("best_model_epoch", str(epoch))
+                mlflow.log_metrics(
+                    {f"best_model/{k}": v for k, v in scalar_metrics.items()},
+                    step=epoch,
+                )
 
-                logger.info("Checkpoint logged to MLflow (epoch %d): %s", epoch, model_path)
-            except _MLFLOW_ARTIFACT_ERRORS as e:
-                logger.warning("Failed to log checkpoint/model to MLflow: %s", e)
-                if is_best:
-                    with contextlib.suppress(Exception):
-                        mlflow.set_tag("best_model_logged", "false")
-                        mlflow.set_tag("best_model_log_error", str(e)[:500])
+            logger.info("Checkpoint logged to MLflow (epoch %d): %s", epoch, model_path)
+        except _MLFLOW_ARTIFACT_ERRORS as e:
+            logger.warning("Failed to log checkpoint/model to MLflow: %s", e)
+            if is_best:
+                with contextlib.suppress(Exception):
+                    mlflow.set_tag("best_model_logged", "false")
+                    mlflow.set_tag("best_model_log_error", str(e)[:500])
 
     def save_safetensors_for_publish(
         self,

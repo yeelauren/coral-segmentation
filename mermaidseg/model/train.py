@@ -8,6 +8,16 @@ from numpy.typing import NDArray
 from torch.utils.data import DataLoader
 
 from mermaidseg.logger import Logger
+
+# Moved to callbacks.py so the Lightning engine doesn't import this module; re-exported
+# here until train_model is removed.
+from mermaidseg.model.callbacks import (  # noqa: F401
+    _dataset_load_failures,
+    _enforce_load_failure_rate,
+    _loader_load_failure_count,
+    _log_metric_dict,
+    format_metrics,
+)
 from mermaidseg.model.eval import Evaluator
 from mermaidseg.model.meta import MetaModel
 from mermaidseg.model.metric_policy import (
@@ -15,75 +25,6 @@ from mermaidseg.model.metric_policy import (
     extract_metric_value,
     metric_direction,
 )
-
-
-def _dataset_load_failures(dataset: object) -> int | None:
-    """Cumulative load-failure count for ``dataset``, or ``None`` if untracked.
-
-    Unwraps ``torch.utils.data.ConcatDataset`` (and anything exposing ``.datasets``) by
-    summing the tracked children — the real training path wraps per-source
-    ``BaseCoralDataset`` instances in a ``ConcatDataset``, which itself has no
-    ``num_load_failures``.
-    """
-    if dataset is None:
-        return None
-    if hasattr(dataset, "num_load_failures"):
-        try:
-            return int(dataset.num_load_failures())
-        except Exception:
-            return None
-    children = getattr(dataset, "datasets", None)
-    if children:
-        counts = [_dataset_load_failures(child) for child in children]
-        tracked = [c for c in counts if c is not None]
-        return sum(tracked) if tracked else None
-    return None
-
-
-def _loader_load_failure_count(loader: object) -> int | None:
-    """Return the cumulative load-failure count of a loader's dataset, or None if
-    untracked."""
-    return _dataset_load_failures(getattr(loader, "dataset", None))
-
-
-def _enforce_load_failure_rate(
-    loader: object,
-    failures_before: int | None,
-    max_rate: float | None,
-    epoch: int,
-    samples_processed: int,
-    split: str = "train",
-) -> None:
-    """Raise if this epoch's load-failure rate exceeds ``max_rate``.
-
-    Rate = ``failures_this_epoch / attempts_this_epoch`` where ``attempts`` is
-    ``samples_processed`` (items that collated through successfully this epoch) plus the
-    failures this epoch. The denominator is per-epoch attempts, NOT ``len(dataset)``:
-    ``iterations_per_*_epoch`` samples only a fraction of a large dataset each epoch, so
-    dividing by the full dataset size would make the rate ~100x too small to ever trip.
-
-    A high rate signals a systemic data problem (bad credentials, missing files, truncated
-    image lists) rather than a few corrupt samples, so we fail fast instead of silently
-    training on a shrunken/biased dataset. No-op when disabled or when failures are untracked.
-    """
-    if max_rate is None or failures_before is None:
-        return
-    after = _loader_load_failure_count(loader)
-    if after is None:
-        return
-    epoch_failures = max(after - failures_before, 0)
-    attempts = samples_processed + epoch_failures
-    if attempts <= 0:
-        return
-    rate = epoch_failures / attempts
-    if rate > max_rate:
-        raise RuntimeError(
-            f"Epoch {epoch}: {split} load-failure rate {rate:.1%} ({epoch_failures}/{attempts}) "
-            f"exceeds max_load_failure_rate={max_rate:.1%}. This usually indicates a systemic "
-            f"data problem (credentials, missing files, truncated image lists) rather than a few "
-            f"corrupt samples. Inspect the dataset load-failure report; pass "
-            f"max_load_failure_rate=None to disable this guard."
-        )
 
 
 def train_model(
@@ -334,45 +275,6 @@ def train_model(
             if logger is not None:
                 logger.log({"test/time_taken": test_time}, step=epoch)
     return metrics_epoch
-
-
-def _log_metric_dict(
-    logger: Logger | None,
-    prefix: str,
-    metric_results: dict[str, float | NDArray[np.float64]],
-    epoch: int,
-) -> None:
-    if logger is None or not metric_results:
-        return
-    logger.log({f"{prefix}/{name}": value for name, value in metric_results.items()}, step=epoch)
-
-
-def format_metrics(
-    metric_results: dict[str, float | NDArray[np.float64]],
-    id2label: dict[int, str] | None = None,
-) -> str:
-    """Readable metrics for the log: scalars on one line, then one line per per-class array.
-
-    Per-class lines list every non-zero class by name (best first); classes not listed are 0.
-    Nothing is dropped, so the log still holds every value when MLflow is unreachable.
-    """
-    scalars, per_class = [], []
-    for name, value in metric_results.items():
-        array = value.detach().cpu().numpy() if isinstance(value, torch.Tensor) else value
-        if isinstance(array, np.ndarray) and array.ndim == 1:
-            nonzero = [i for i in np.argsort(-array, kind="stable") if array[i] != 0]
-            names = id2label or {}
-            listed = ", ".join(f"{names.get(int(i), i)} {array[i]:.3f}" for i in nonzero)
-            per_class.append(
-                f"  {name} ({len(nonzero)}/{array.size} non-zero, others 0): {listed or '-'}"
-            )
-        elif isinstance(array, (int, float, np.number)) or (
-            isinstance(array, np.ndarray) and array.ndim == 0
-        ):
-            scalars.append(f"{name}={float(array):.4f}")
-        else:
-            scalars.append(f"{name}={array}")
-    return "\n".join([" ".join(scalars), *per_class])
 
 
 def evaluate_and_log(
