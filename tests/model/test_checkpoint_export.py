@@ -230,7 +230,7 @@ def test_full_state_dict_keeps_frozen_keys_and_loads_strictly(monkeypatch, tmp_p
 
     ckpt = torch.load(os.path.join(_ckpt_dir(tmp_path), "model_epoch0.ckpt"), weights_only=False)
     assert ckpt["excludes_frozen_params"] is False
-    assert FROZEN_KEYS <= set(ckpt["state_dict"])
+    assert set(ckpt["state_dict"]) >= FROZEN_KEYS
 
     fresh = _module(
         _meta(monkeypatch, iters=1, seed=1), iters=1, epochs=1, save_full_state_dict=True
