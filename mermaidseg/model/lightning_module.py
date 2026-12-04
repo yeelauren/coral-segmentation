@@ -1,0 +1,217 @@
+"""Lightning port of ``train_model``'s per-epoch loop: steps, metrics and the epoch record.
+
+"Our epoch" is ``iters_per_train_epoch`` training batches, counting skipped and empty ones,
+as ``MetaModel._run_epoch`` counts them. The Trainer validates every
+``iters_per_train_epoch`` batches (``val_check_interval`` with
+``check_val_every_n_epoch=None``), so each validation closes one of our epochs. Nothing
+here keys off Lightning's ``global_step`` or ``current_epoch``.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import lightning as L
+import torch
+
+from mermaidseg.model.eval import Evaluator
+from mermaidseg.model.meta import MetaModel, StepOutputs
+from mermaidseg.model.metric_policy import (
+    canonical_metric_name,
+    extract_metric_value,
+    metric_direction,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class EpochRecord:
+    """Everything one of our epochs produced, built at the end of its validation.
+
+    ``train_metrics``, ``val_metrics`` and each ``per_dataset`` metrics dict hold the
+    evaluator's metrics plus the averaged loss components as ``loss/{name}``, the same
+    dicts ``train_model`` logs under ``train/``, ``validation/`` and
+    ``validation/{name}/``.
+    """
+
+    epoch: int
+    train_loss: float
+    train_loss_components: dict[str, float]
+    train_metrics: dict
+    num_samples: int
+    val_loss: float
+    val_metrics: dict
+    per_dataset: dict[str, tuple[float, dict]]
+    monitor_value: float
+    is_best: bool
+    lr: float
+
+
+class _RunningLoss:
+    """Sums a loss and its components over the batches of one epoch or loader."""
+
+    def __init__(self) -> None:
+        self.total = 0.0
+        self.components: dict[str, float] = {}
+
+    def add(self, step: StepOutputs) -> None:
+        self.total += step.loss.item()
+        for name, value in step.loss_components.items():
+            self.components[name] = self.components.get(name, 0.0) + value
+
+    def averaged(self, num_batches: int) -> tuple[float, dict[str, float]]:
+        return self.total / num_batches, {k: v / num_batches for k, v in self.components.items()}
+
+
+def _with_loss_components(metrics: dict, components: dict[str, float]) -> dict:
+    return {**metrics, **{f"loss/{name}": value for name, value in components.items()}}
+
+
+class SegmentationModule(L.LightningModule):
+    """Trains a ``MetaModel`` under a Lightning ``Trainer`` with ``train_model``'s
+    semantics.
+
+    Validation dataloader 0 is the combined val loader; index ``i >= 1`` is
+    ``val_loader_names[i - 1]``.
+    """
+
+    def __init__(
+        self,
+        meta_model: MetaModel,
+        evaluator: Evaluator,
+        *,
+        iters_per_train_epoch: int,
+        total_epochs: int,
+        metric_of_interest: str = "miou",
+        min_delta: float = 0.0,
+        val_loader_names: Sequence[str] = (),
+    ) -> None:
+        super().__init__()
+        if iters_per_train_epoch <= 0:
+            raise ValueError("iters_per_train_epoch must be > 0.")
+        self.meta_model = meta_model
+        self.evaluator = evaluator
+        self.model = meta_model.model
+        self.loss = meta_model.loss
+        self.iters_per_train_epoch = iters_per_train_epoch
+        self.total_epochs = total_epochs
+        self.metric_of_interest = metric_of_interest
+        self.min_delta = min_delta
+        self.val_loader_names = list(val_loader_names)
+        self._metric_name = canonical_metric_name(metric_of_interest)
+        self._direction = metric_direction(self._metric_name)
+        self.best_monitor = float("inf") if self._direction == "min" else float("-inf")
+
+        self.batches_seen = 0
+        self.samples_this_epoch = 0
+        self.last_record: EpochRecord | None = None
+        self._train_loss = _RunningLoss()
+        self._train_metrics: dict = {}
+        self._val_idx: int | None = None
+        self._val_loss = _RunningLoss()
+        self._val_batches = 0
+        self._val_results: dict[int, tuple[float, dict]] = {}
+
+    @property
+    def monitor_key(self) -> str:
+        return f"validation/{self._metric_name}"
+
+    def configure_optimizers(self) -> torch.optim.Optimizer:
+        return self.meta_model.optimizer
+
+    def _step(self, batch: Any, stage: str) -> StepOutputs | None:
+        images, source_labels = batch
+        if images.numel() == 0:
+            logger.warning("%s: skipping an empty batch (all items failed to load).", stage)
+            return None
+        # The forward runs under the Trainer's autocast; batch_predict_loss runs the loss
+        # with autocast disabled.
+        return self.meta_model.step_outputs(images, source_labels, forward_autocast=False)
+
+    def training_step(self, batch: Any, batch_idx: int) -> torch.Tensor | None:
+        # Count first: empty and non-finite batches still use up a batch of our epoch.
+        self.batches_seen += 1
+        if self.batches_seen >= self.total_epochs * self.iters_per_train_epoch:
+            self.trainer.should_stop = True
+
+        step = self._step(batch, "train_epoch")
+        if step is None:
+            return None
+        if not torch.isfinite(step.loss):
+            logger.warning("train_epoch: skipping non-finite loss (value=%s)", step.loss.item())
+            return None
+        self._train_loss.add(step)
+        self.samples_this_epoch += step.target_labels.size(0)
+        self.meta_model.accumulate_metrics(self.evaluator, step)
+        return step.loss
+
+    def on_validation_start(self) -> None:
+        self._train_metrics = self.evaluator.compute_and_reset(
+            include_concepts=self.meta_model.has_concepts
+        )
+        self._val_idx = None
+        self._val_results = {}
+
+    def validation_step(self, batch: Any, batch_idx: int, dataloader_idx: int = 0) -> None:
+        if dataloader_idx != self._val_idx:
+            self._finish_val_loader()
+            self._val_idx = dataloader_idx
+        self._val_batches += 1
+        step = self._step(batch, "validation_epoch")
+        if step is None:
+            return
+        self._val_loss.add(step)
+        self.meta_model.accumulate_metrics(self.evaluator, step)
+
+    def _finish_val_loader(self) -> None:
+        """Compute and reset the current val loader's metrics, so loaders don't mix."""
+        if self._val_idx is None:
+            return
+        metrics = self.evaluator.compute_and_reset(include_concepts=self.meta_model.has_concepts)
+        # Divide by the batches this loader yielded, skipped ones included. That is
+        # iterations_per_val_epoch, as today, unless the loader is shorter.
+        loss, components = self._val_loss.averaged(self._val_batches)
+        self._val_results[self._val_idx] = (loss, _with_loss_components(metrics, components))
+        self._val_loss = _RunningLoss()
+        self._val_batches = 0
+
+    def on_validation_epoch_end(self) -> None:
+        self._finish_val_loader()
+        self._val_idx = None
+        val_loss, val_metrics = self._val_results[0]
+        per_dataset = {
+            self.val_loader_names[idx - 1]: result
+            for idx, result in sorted(self._val_results.items())
+            if idx >= 1
+        }
+
+        monitor_value = extract_metric_value(self.metric_of_interest, val_loss, val_metrics)
+        if self._direction == "min":
+            is_best = monitor_value < self.best_monitor - self.min_delta
+        else:
+            is_best = monitor_value > self.best_monitor + self.min_delta
+        if is_best:
+            self.best_monitor = monitor_value
+
+        # Our loss divides by the epoch's batch count, skipped batches included.
+        train_loss, train_components = self._train_loss.averaged(self.iters_per_train_epoch)
+        self.last_record = EpochRecord(
+            epoch=self.batches_seen // self.iters_per_train_epoch - 1,
+            train_loss=train_loss,
+            train_loss_components=train_components,
+            train_metrics=_with_loss_components(self._train_metrics, train_components),
+            num_samples=self.samples_this_epoch,
+            val_loss=val_loss,
+            val_metrics=val_metrics,
+            per_dataset=per_dataset,
+            monitor_value=monitor_value,
+            is_best=is_best,
+            lr=self.meta_model.optimizer.param_groups[0]["lr"],
+        )
+        self._train_loss = _RunningLoss()
+        self.samples_this_epoch = 0
+        self.log(self.monitor_key, monitor_value)

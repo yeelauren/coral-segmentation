@@ -2,6 +2,7 @@ import logging
 import os
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import albumentations as A
@@ -72,6 +73,19 @@ def _resolve_amp(device_type: str, enabled: bool, dtype: torch.dtype) -> tuple[b
         logger.warning("CUDA bf16 autocast is not supported on this GPU; disabling AMP.")
         return False, dtype
     return True, dtype
+
+
+@dataclass
+class StepOutputs:
+    """One batch's prediction and loss, plus the on-device targets it was scored
+    against."""
+
+    loss: torch.Tensor
+    outputs: torch.Tensor
+    concept_outputs: torch.Tensor | None
+    loss_components: dict[str, float]
+    target_labels: torch.Tensor
+    target_concepts: torch.Tensor | None
 
 
 class MetaModel:
@@ -467,8 +481,13 @@ class MetaModel:
         target_concepts: torch.Tensor | None = None,
         target_dim: tuple[int, int] | None = None,
         source_labels: torch.Tensor | None = None,
+        *,
+        forward_autocast: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, dict[str, float]]:
         """Perform batch prediction and compute the loss.
+
+        Only the model forward runs under autocast. The loss and the concept
+        postprocessing run with autocast disabled, on ``.float()`` tensors.
 
         Args:
             images: Image tensor batch (already on-device, float).
@@ -479,6 +498,9 @@ class MetaModel:
                 Defaults to the input spatial dimensions.
             source_labels: Global source-label map; required for dual-head morphology
                 supervision when ``source_to_morphology_lookup`` is set.
+            forward_autocast: Wrap the forward in this model's own autocast. Pass False
+                when the caller already runs the step under autocast (Lightning's precision
+                plugin), so the forward uses the caller's.
         Returns:
             A 4-tuple of ``(loss, outputs, concept_outputs, loss_components)``.
         """
@@ -490,52 +512,103 @@ class MetaModel:
         if target_dim is None:
             target_dim = (images.size(-2), images.size(-1))
 
-        with self._autocast():
+        if forward_autocast:
+            with self._autocast():
+                segmentation_outputs = self.model(images)
+        else:
             segmentation_outputs = self.model(images)
 
-        if self.training_mode == "concept-bottleneck":
-            assert target_concepts is not None, (
-                "target_concepts must be provided in 'concept-bottleneck' mode"
-            )
-            concept_outputs = segmentation_outputs.concept_outputs.detach()
-            concept_logits = segmentation_outputs.concept_logits.float()
-            outputs = segmentation_outputs.logits.float()
-            loss, loss_components = self.loss(
-                outputs, target_labels, concept_logits, target_concepts
-            )
-
-        elif self.training_mode == "concept":
-            assert target_concepts is not None, "target_concepts must be provided in 'concept' mode"
-            concept_outputs = segmentation_outputs.logits.float()
-            loss, loss_components = self.loss(concept_outputs, target_concepts, target_labels)
-            concept_outputs = torch.sigmoid(concept_outputs)
-            outputs = self._concepts_to_label_map(concept_outputs)
-
-        elif (
-            isinstance(self.loss, DualTaxonomicalLoss)
-            and getattr(segmentation_outputs, "morphology_logits", None) is not None
-        ):
-            if source_labels is None or self.source_to_morphology_lookup is None:
-                raise ValueError(
-                    "DualTaxonomicalLoss requires source_labels and source_to_morphology_lookup"
+        with torch.autocast(device_type=self.amp_device_type, enabled=False):
+            if self.training_mode == "concept-bottleneck":
+                assert target_concepts is not None, (
+                    "target_concepts must be provided in 'concept-bottleneck' mode"
                 )
-            outputs = segmentation_outputs.logits.float()
-            morph_logits = segmentation_outputs.morphology_logits.float()
-            morph_targets = source_labels_to_morphology(
-                source_labels, self.source_to_morphology_lookup
-            )
-            loss, loss_components = self.loss(outputs, target_labels, morph_logits, morph_targets)
-            concept_outputs = None
+                concept_outputs = segmentation_outputs.concept_outputs.detach()
+                concept_logits = segmentation_outputs.concept_logits.float()
+                outputs = segmentation_outputs.logits.float()
+                loss, loss_components = self.loss(
+                    outputs, target_labels, concept_logits, target_concepts
+                )
 
-        else:
-            loss, outputs, concept_outputs, loss_components = self._mode.predict_and_loss(
-                segmentation_outputs, self.loss, target_labels, target_concepts
-            )
+            elif self.training_mode == "concept":
+                assert target_concepts is not None, (
+                    "target_concepts must be provided in 'concept' mode"
+                )
+                concept_outputs = segmentation_outputs.logits.float()
+                loss, loss_components = self.loss(concept_outputs, target_concepts, target_labels)
+                concept_outputs = torch.sigmoid(concept_outputs)
+                outputs = self._concepts_to_label_map(concept_outputs)
+
+            elif (
+                isinstance(self.loss, DualTaxonomicalLoss)
+                and getattr(segmentation_outputs, "morphology_logits", None) is not None
+            ):
+                if source_labels is None or self.source_to_morphology_lookup is None:
+                    raise ValueError(
+                        "DualTaxonomicalLoss requires source_labels and source_to_morphology_lookup"
+                    )
+                outputs = segmentation_outputs.logits.float()
+                morph_logits = segmentation_outputs.morphology_logits.float()
+                morph_targets = source_labels_to_morphology(
+                    source_labels, self.source_to_morphology_lookup
+                )
+                loss, loss_components = self.loss(
+                    outputs, target_labels, morph_logits, morph_targets
+                )
+                concept_outputs = None
+
+            else:
+                loss, outputs, concept_outputs, loss_components = self._mode.predict_and_loss(
+                    segmentation_outputs, self.loss, target_labels, target_concepts
+                )
 
         assert loss is not None, "Loss is not computed for the given batch."
         assert isinstance(outputs, torch.Tensor)
 
         return loss, outputs, concept_outputs, loss_components
+
+    def step_outputs(
+        self,
+        images: torch.Tensor,
+        source_labels: torch.Tensor,
+        *,
+        forward_autocast: bool = True,
+    ) -> StepOutputs:
+        """Map one batch's source labels to targets (and concepts) on-device, then
+        predict and score it with :meth:`batch_predict_loss`.
+
+        The one step body both training engines call (``_run_epoch`` and
+        ``SegmentationModule``), so their label mapping and loss can't drift apart.
+        ``forward_autocast`` is passed through to :meth:`batch_predict_loss`.
+        """
+        images = images.to(self.device).float()
+        source_labels = source_labels.long().to(self.device)
+        target_labels = self._to_target_labels(source_labels)
+        target_concepts = self._to_concept_labels(source_labels) if self.has_concepts else None
+        loss, outputs, concept_outputs, loss_components = self.batch_predict_loss(
+            images,
+            target_labels,
+            target_concepts,
+            source_labels=source_labels,
+            forward_autocast=forward_autocast,
+        )
+        return StepOutputs(
+            loss, outputs, concept_outputs, loss_components, target_labels, target_concepts
+        )
+
+    def accumulate_metrics(self, evaluator: Any, step: StepOutputs) -> None:
+        """Add one step's predictions to ``evaluator``'s metric bank.
+
+        Concept mode scores the concept-derived label maps against the label maps derived
+        from the target concepts; the concept modes also update the concept metrics.
+        """
+        if self.training_mode == "concept":
+            target_concept_preds = self._concepts_to_label_map(step.target_concepts)
+            evaluator.accumulate(step.outputs, target_concept_preds)
+        else:
+            evaluator.accumulate(step.outputs, step.target_labels)
+        if self.has_concepts:
+            evaluator.evaluate_concepts(step.concept_outputs.detach(), step.target_concepts)
 
     @property
     def has_concepts(self) -> bool:
@@ -623,19 +696,15 @@ class MetaModel:
                     "train_epoch" if train else "validation_epoch",
                 )
                 continue
+            # Transfer outside the forward timer, as before step_outputs existed;
+            # step_outputs' own .to(self.device) is then a no-op.
             images = images.to(self.device).float()
             source_labels = source_labels.long().to(self.device)
-            target_labels = self._to_target_labels(source_labels)
-            target_concepts = self._to_concept_labels(source_labels) if self.has_concepts else None
 
             forward_start = _now()
-            loss, outputs, concept_outputs, loss_components = self.batch_predict_loss(
-                images,
-                target_labels,
-                target_concepts,
-                source_labels=source_labels,
-            )
+            step = self.step_outputs(images, source_labels)
             forward_time_total += _now() - forward_start
+            loss = step.loss
 
             assert isinstance(loss, torch.Tensor), "Loss must be a torch.Tensor"
 
@@ -650,19 +719,13 @@ class MetaModel:
                     continue
 
             running_loss += loss.item()
-            for k, v in loss_components.items():
+            for k, v in step.loss_components.items():
                 running_loss_components[k] = running_loss_components.get(k, 0.0) + v
             if train:
-                num_samples += target_labels.size(0)
+                num_samples += step.target_labels.size(0)
 
             if evaluator is not None:
-                if self.training_mode == "concept":
-                    target_concept_preds = self._concepts_to_label_map(target_concepts)
-                    evaluator.accumulate(outputs, target_concept_preds)
-                else:
-                    evaluator.accumulate(outputs, target_labels)
-                if self.has_concepts:
-                    evaluator.evaluate_concepts(concept_outputs.detach(), target_concepts)
+                self.accumulate_metrics(evaluator, step)
 
             batch_end = _now()
 
