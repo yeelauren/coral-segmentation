@@ -88,6 +88,7 @@ def _meta(
     iters_val: int | None = 1,
     scheduler: dict | None = None,
     device: str = "cpu",
+    class_weight: torch.Tensor | None = None,
 ) -> MetaModel:
     monkeypatch.setattr(models_mod, "EncoderHeadStub", _EncoderHead, raising=False)
     cfg: dict = {
@@ -103,6 +104,8 @@ def _meta(
         cfg["iterations_per_val_epoch"] = iters_val
     if scheduler is not None:
         cfg["scheduler"] = dict(scheduler)
+    if class_weight is not None:
+        cfg["loss"]["weight"] = class_weight  # a registered buffer on the loss
     # The same seed for every MetaModel, so the frozen encoder (left out of checkpoints)
     # matches between a run and its resume.
     torch.manual_seed(0)
@@ -304,39 +307,42 @@ def test_fit_returns_results_without_mlflow(monkeypatch, tmp_path):
 
 
 def test_fit_restores_model_device_after_trainer_teardown(monkeypatch, tmp_path):
-    # Lightning 2.6.6's Strategy.teardown moves the module to the CPU when fit ends. On CPU
-    # that move is invisible, so record the order: teardown, then fit's restore.
+    # Lightning 2.6.6's Strategy.teardown moves the whole SegmentationModule (model and
+    # loss) to the CPU when fit ends. On CPU that move is invisible, so record the order:
+    # teardown, then fit's restore of the whole module.
     from lightning.pytorch.strategies.strategy import Strategy
 
-    meta = _meta(monkeypatch, iters=1, epochs=1)
+    meta = _meta(monkeypatch, iters=1, epochs=1, class_weight=torch.ones(NUM_CLASSES))
     calls: list = []
     teardown = Strategy.teardown
+    module_to = lightning_module.SegmentationModule.to
 
     def recording_teardown(self):
         teardown(self)
         calls.append("teardown")
 
-    model_to = meta.model.to
-
-    def recording_to(*args, **kwargs):
-        calls.append(("to", *args))
-        return model_to(*args, **kwargs)
+    def recording_to(self, *args, **kwargs):
+        calls.append(("module.to", *args))
+        return module_to(self, *args, **kwargs)
 
     monkeypatch.setattr(Strategy, "teardown", recording_teardown)
-    monkeypatch.setattr(meta.model, "to", recording_to)
+    monkeypatch.setattr(lightning_module.SegmentationModule, "to", recording_to)
     fit(meta, _evaluator(), _batches(1, seed=1), _batches(1, seed=2), checkpoint_dir=str(tmp_path))
 
-    assert calls[-2:] == ["teardown", ("to", meta.device)]
+    assert calls[-2:] == ["teardown", ("module.to", meta.device)]
     device_type = torch.device(meta.device).type
-    assert all(p.device.type == device_type for p in meta.model.parameters())
+    tensors = [*meta.model.parameters(), *meta.loss.buffers()]
+    assert list(meta.loss.buffers()) and all(t.device.type == device_type for t in tensors)
 
 
 @pytest.mark.mps
 def test_fit_leaves_model_on_mps(monkeypatch, tmp_path):
-    meta = _meta(monkeypatch, iters=1, epochs=1, device="mps")
+    meta = _meta(monkeypatch, iters=1, epochs=1, device="mps", class_weight=torch.ones(NUM_CLASSES))
     evaluator = Evaluator(num_classes=NUM_CLASSES, device="mps")
     fit(meta, evaluator, _batches(1, seed=1), _batches(1, seed=2), checkpoint_dir=str(tmp_path))
     assert {p.device.type for p in meta.model.parameters()} == {"mps"}
+    # The loss's buffers (here the CE class weight) come back too.
+    assert {b.device.type for b in meta.loss.buffers()} == {"mps"}
 
 
 def test_short_val_loader(monkeypatch, tmp_path):
