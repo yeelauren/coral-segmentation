@@ -266,6 +266,12 @@ class SegmentationModule(L.LightningModule):
         self.model.train()
         if self.meta_model.freeze_encoder and hasattr(self.model, "freeze_encoder"):
             self.model.freeze_encoder()
+        # A resume restores batches_seen before this hook (Lightning 2.6.6 restores the
+        # module and callbacks before on_fit_start). From the final epoch's checkpoint
+        # there is nothing left to train: stopping here makes the fit loop skip training
+        # entirely (FitLoop.skip), where training_step's check would run one more batch.
+        if self.batches_seen >= self.total_epochs * self.iters_per_train_epoch:
+            self.trainer.should_stop = True
 
     def _step(self, batch: Any, stage: str) -> StepOutputs | None:
         images, source_labels = batch

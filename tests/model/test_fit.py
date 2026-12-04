@@ -1,0 +1,457 @@
+"""``fit()``: the Lightning entry point. Trainer wiring, results without MLflow, short
+per-dataset val loaders, early stopping, and resume through ``trainer.fit(ckpt_path=...)``.
+
+Runs offline on CPU with a tiny stub model monkeypatched into ``mermaidseg.model.models``.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+import os
+import types
+
+import lightning as L
+import pytest
+import torch
+from lightning.pytorch.callbacks import EarlyStopping
+from torch import nn
+
+import mermaidseg.model.lightning_module as lightning_module
+import mermaidseg.model.models as models_mod
+import mermaidseg.model.train as train_mod
+from mermaidseg.io import ConfigDict
+from mermaidseg.model.callbacks import EpochReporter, EpochTiming, LoadFailureGuard
+from mermaidseg.model.checkpoint_export import CheckpointExport
+from mermaidseg.model.eval import Evaluator
+from mermaidseg.model.fit import fit
+from mermaidseg.model.meta import MetaModel
+from mermaidseg.model.train import train_model
+
+NUM_CLASSES = 3
+SIZE = 8
+BATCH_SIZE = 2
+RUN_NAME = "fit-test"
+SCHEDULER = {"type": "PolynomialLR", "total_iters": 4, "power": 1, "warmup_iters": 3}
+
+pytestmark = pytest.mark.filterwarnings("ignore:GPU available but not used")
+
+
+class _EncoderHead(nn.Module):
+    """An ``encoder`` that ``freeze_encoder()`` freezes, as the real models do, and a head."""
+
+    def __init__(self, num_classes: int = NUM_CLASSES, in_ch: int = 3):
+        super().__init__()
+        self.encoder = nn.Conv2d(in_ch, in_ch, kernel_size=1)
+        self.head = nn.Conv2d(in_ch, num_classes, kernel_size=1)
+
+    def freeze_encoder(self) -> None:
+        for param in self.encoder.parameters():
+            param.requires_grad = False
+
+    def forward(self, x: torch.Tensor) -> types.SimpleNamespace:
+        return types.SimpleNamespace(logits=self.head(self.encoder(x)))
+
+
+class _Batches:
+    """A sized iterable of prebuilt batches (not a ``DataLoader``, not a ``list``)."""
+
+    def __init__(self, batches: list):
+        self.batches = batches
+
+    def __iter__(self):
+        return iter(self.batches)
+
+    def __len__(self) -> int:
+        return len(self.batches)
+
+
+def _batches(n: int, *, seed: int) -> _Batches:
+    gen = torch.Generator().manual_seed(seed)
+    return _Batches(
+        [
+            (
+                torch.randn(BATCH_SIZE, 3, SIZE, SIZE, generator=gen),
+                torch.randint(0, NUM_CLASSES, (BATCH_SIZE, SIZE, SIZE), generator=gen),
+            )
+            for _ in range(n)
+        ]
+    )
+
+
+def _meta(
+    monkeypatch,
+    *,
+    iters: int | None,
+    epochs: int,
+    iters_val: int | None = 1,
+    scheduler: dict | None = None,
+) -> MetaModel:
+    monkeypatch.setattr(models_mod, "EncoderHeadStub", _EncoderHead, raising=False)
+    cfg: dict = {
+        "training_mode": "standard",
+        "epochs": epochs,
+        "freeze_encoder": True,
+        "loss": {"type": "CrossEntropyLoss", "ignore_index": 0},
+        "optimizer": {"type": "AdamW", "lr": 1e-2},
+    }
+    if iters is not None:
+        cfg["iterations_per_train_epoch"] = iters
+    if iters_val is not None:
+        cfg["iterations_per_val_epoch"] = iters_val
+    if scheduler is not None:
+        cfg["scheduler"] = dict(scheduler)
+    # The same seed for every MetaModel, so the frozen encoder (left out of checkpoints)
+    # matches between a run and its resume.
+    torch.manual_seed(0)
+    return MetaModel(
+        run_name=RUN_NAME,
+        num_classes=NUM_CLASSES,
+        model_kwargs=ConfigDict({"name": "EncoderHeadStub"}),
+        device="cpu",
+        training_kwargs=ConfigDict(cfg),
+    )
+
+
+def _evaluator() -> Evaluator:
+    return Evaluator(num_classes=NUM_CLASSES, device="cpu")
+
+
+def _ckpt(tmp_path, epoch: int) -> str:
+    return os.path.join(tmp_path, "model_checkpoints", RUN_NAME, f"model_epoch{epoch}.ckpt")
+
+
+class _RecordingLogger:
+    """The parts of ``Logger`` that ``fit`` and its callbacks touch."""
+
+    save_full_state_dict = False
+
+    def __init__(self, checkpoint_dir: str):
+        self.checkpoint_dir = checkpoint_dir
+        self.calls: list[tuple[int, dict]] = []
+        self.saves: list[int] = []
+
+    def log(self, metrics: dict, step: int) -> None:
+        self.calls.append((step, dict(metrics)))
+
+    def save_model_checkpoint(self, meta_model, epoch, metrics_dict, is_best=True, **kwargs):
+        self.saves.append(epoch)
+
+    def logged(self, key: str) -> dict[int, float]:
+        return {step: metrics[key] for step, metrics in self.calls if key in metrics}
+
+
+class _Probe(L.Callback):
+    """Records the Trainer, training batches and the early-stopping state as fit sees it."""
+
+    def __init__(self):
+        self.trainer: L.Trainer | None = None
+        self.train_batches = 0
+        self.wait_count_at_start: int | None = None
+        self.optimizer_state_at_start: dict | None = None
+        self.wait_counts: list[int] = []
+
+    def setup(self, trainer, pl_module, stage):
+        self.trainer = trainer
+
+    def on_train_start(self, trainer, pl_module):
+        if trainer.early_stopping_callback is not None:
+            self.wait_count_at_start = trainer.early_stopping_callback.wait_count
+        # state_dict() holds the live state tensors, which later steps update in place.
+        self.optimizer_state_at_start = copy.deepcopy(trainer.optimizers[0].state_dict())
+
+    def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
+        self.train_batches += 1
+
+    def on_validation_end(self, trainer, pl_module):
+        # Runs after EarlyStopping's own on_validation_end: it comes earlier in the list.
+        if trainer.early_stopping_callback is not None:
+            self.wait_counts.append(trainer.early_stopping_callback.wait_count)
+
+
+def _metric_sequence(monkeypatch, values: list[float]) -> None:
+    """Make the monitored metric take ``values``, one per validation, in order."""
+    it = iter(values)
+    monkeypatch.setattr(lightning_module, "extract_metric_value", lambda *a, **k: next(it))
+
+
+# --- wiring --------------------------------------------------------------------------------
+
+
+def test_fit_builds_trainer_and_callbacks_in_order(monkeypatch, tmp_path):
+    iters = 2
+    meta = _meta(monkeypatch, iters=iters, epochs=1, iters_val=1)
+    probe = _Probe()
+    fit(
+        meta,
+        _evaluator(),
+        _batches(3, seed=1),
+        [_batches(1, seed=2), _batches(1, seed=3)],
+        val_loader_names=["a"],
+        early_stopping=True,
+        checkpoint_dir=str(tmp_path),
+        callbacks=[probe],
+    )
+
+    trainer = probe.trainer
+    assert trainer.max_epochs == -1
+    assert trainer.max_steps == -1
+    assert trainer.check_val_every_n_epoch is None
+    assert trainer.val_check_interval == iters
+    assert trainer.limit_val_batches == 1
+    assert trainer.num_sanity_val_steps == 0
+    assert trainer.loggers == []
+    assert trainer.precision == "32-true"
+    assert trainer.accelerator.__class__.__name__ == "CPUAccelerator"
+    assert trainer.num_devices == 1
+
+    ours = (EpochTiming, EpochReporter, LoadFailureGuard, EarlyStopping, _Probe, CheckpointExport)
+    order = [type(cb) for cb in trainer.callbacks if isinstance(cb, ours)]
+    assert order == list(ours)
+    reporter = next(cb for cb in trainer.callbacks if isinstance(cb, EpochReporter))
+    timing = next(cb for cb in trainer.callbacks if isinstance(cb, EpochTiming))
+    assert reporter.timing is timing
+    stopper = trainer.early_stopping_callback
+    assert stopper.monitor == "validation/miou"
+    assert stopper.mode == "max"
+    assert stopper.patience == 10
+    assert stopper._check_on_train_epoch_end is False
+
+
+def test_fit_validates_whole_loader_when_iterations_per_val_epoch_unset(monkeypatch, tmp_path):
+    meta = _meta(monkeypatch, iters=None, epochs=1, iters_val=None)
+    probe = _Probe()
+    results = fit(
+        meta,
+        _evaluator(),
+        _batches(3, seed=1),
+        _batches(2, seed=2),
+        checkpoint_dir=str(tmp_path),
+        callbacks=[probe],
+    )
+    # iterations_per_train_epoch unset: one of our epochs is the whole train loader.
+    assert probe.trainer.val_check_interval == 3
+    assert probe.train_batches == 3
+    assert probe.trainer.num_val_batches == [2]
+    assert sorted(results) == [0]
+
+
+def test_fit_rejects_mismatched_loader_names(monkeypatch, tmp_path):
+    meta = _meta(monkeypatch, iters=1, epochs=1)
+    with pytest.raises(ValueError, match="val_loader_names"):
+        fit(
+            meta,
+            _evaluator(),
+            _batches(1, seed=1),
+            [_batches(1, seed=2), _batches(1, seed=3)],
+            val_loader_names=["a", "b"],
+            checkpoint_dir=str(tmp_path),
+        )
+
+
+def test_fit_rejects_logger_checkpoint_dir_mismatch(monkeypatch, tmp_path):
+    meta = _meta(monkeypatch, iters=1, epochs=1)
+    with pytest.raises(ValueError, match="checkpoint_dir"):
+        fit(
+            meta,
+            _evaluator(),
+            _batches(1, seed=1),
+            _batches(1, seed=2),
+            logger=_RecordingLogger(str(tmp_path / "elsewhere")),
+            checkpoint_dir=str(tmp_path),
+        )
+
+
+def test_fit_takes_save_full_state_dict_from_logger(monkeypatch, tmp_path):
+    meta = _meta(monkeypatch, iters=1, epochs=1)
+    logger = _RecordingLogger(str(tmp_path))
+    logger.save_full_state_dict = True
+    fit(
+        meta,
+        _evaluator(),
+        _batches(1, seed=1),
+        _batches(1, seed=2),
+        logger=logger,
+        checkpoint_dir=str(tmp_path),
+    )
+    ckpt = torch.load(_ckpt(tmp_path, 0), weights_only=True)
+    assert ckpt["excludes_frozen_params"] is False
+    assert "model.encoder.weight" in ckpt["state_dict"]
+
+
+# --- Review Focus 4 and 1 -----------------------------------------------------------------
+
+
+def test_fit_returns_results_without_mlflow(monkeypatch, tmp_path):
+    meta = _meta(monkeypatch, iters=2, epochs=2)
+    results = fit(
+        meta,
+        _evaluator(),
+        _batches(2, seed=1),
+        _batches(1, seed=2),
+        logger=None,
+        log_checkpoint=1,
+        checkpoint_dir=str(tmp_path),
+    )
+    assert sorted(results) == [0, 1]
+    assert set(results[0]) == {"train_metrics", "validation_metrics", "loss"}
+    assert os.path.isfile(_ckpt(tmp_path, 0))
+    assert os.path.isfile(_ckpt(tmp_path, 1))
+
+
+def test_short_val_loader(monkeypatch, tmp_path):
+    meta = _meta(monkeypatch, iters=2, epochs=1, iters_val=3)
+    results = fit(
+        meta,
+        _evaluator(),
+        _batches(2, seed=1),
+        [_batches(3, seed=2), _batches(1, seed=3)],
+        val_loader_names=["tiny"],
+        checkpoint_dir=str(tmp_path),
+    )
+    tiny = results[0]["validation_per_dataset"]["tiny"]
+    assert math.isfinite(tiny["loss"])
+    assert math.isfinite(float(tiny["metrics"]["miou"]))
+    assert math.isfinite(float(tiny["metrics"]["accuracy"]))
+    assert math.isfinite(results[0]["loss"]["validation/tiny/loss"])
+
+
+# --- early stopping -------------------------------------------------------------------------
+
+
+def test_early_stopping_stops_on_patience(monkeypatch, tmp_path):
+    iters, epochs, patience = 1, 6, 2
+
+    def flat(*args, **kwargs) -> float:
+        return 0.5
+
+    monkeypatch.setattr(lightning_module, "extract_metric_value", flat)
+    monkeypatch.setattr(train_mod, "extract_metric_value", flat)
+    train, val = _batches(iters, seed=1), _batches(1, seed=2)
+
+    legacy = train_model(
+        _meta(monkeypatch, iters=iters, epochs=epochs),
+        _evaluator(),
+        train,
+        val,
+        early_stopping=True,
+        early_stopping_patience=patience,
+    )
+    results = fit(
+        _meta(monkeypatch, iters=iters, epochs=epochs),
+        _evaluator(),
+        train,
+        val,
+        early_stopping=True,
+        early_stopping_patience=patience,
+        checkpoint_dir=str(tmp_path),
+    )
+
+    # Epoch 0 sets the best; epochs 1 and 2 don't improve, so training stops after epoch 2.
+    assert sorted(results) == [0, 1, 2]
+    assert sorted(results) == sorted(legacy)
+
+
+def test_early_stopping_rejects_non_positive_patience(monkeypatch, tmp_path):
+    meta = _meta(monkeypatch, iters=1, epochs=1)
+    with pytest.raises(ValueError, match="early_stopping_patience"):
+        fit(
+            meta,
+            _evaluator(),
+            _batches(1, seed=1),
+            _batches(1, seed=2),
+            early_stopping=True,
+            early_stopping_patience=0,
+            checkpoint_dir=str(tmp_path),
+        )
+
+
+# --- resume (Review Focus 3) ----------------------------------------------------------------
+
+# Falls every epoch, so with miou maximised only epoch 0 is a best and patience counts up.
+_RESUME_METRIC = [0.5, 0.4, 0.3, 0.2]
+
+
+def _resume_fit(monkeypatch, tmp_path, *, epochs: int, metrics: list[float], **kwargs):
+    iters = 2
+    _metric_sequence(monkeypatch, metrics)
+    meta = _meta(monkeypatch, iters=iters, epochs=4, scheduler=SCHEDULER)
+    logger = _RecordingLogger(str(tmp_path))
+    probe = _Probe()
+    results = fit(
+        meta,
+        _evaluator(),
+        _batches(iters, seed=1),
+        _batches(1, seed=2),
+        logger=logger,
+        epochs=epochs,
+        early_stopping=True,
+        early_stopping_patience=3,
+        log_checkpoint=1,
+        checkpoint_dir=str(tmp_path),
+        callbacks=[probe],
+        **kwargs,
+    )
+    return meta, logger, probe, results
+
+
+def test_resume_continues_epoch_lr_and_patience(monkeypatch, tmp_path):
+    full_dir, part_dir = tmp_path / "full", tmp_path / "part"
+    full_meta, full_logger, full_probe, full = _resume_fit(
+        monkeypatch, full_dir, epochs=4, metrics=_RESUME_METRIC
+    )
+    assert sorted(full) == [0, 1, 2, 3]
+
+    # Stop after 2 of the 4 epochs, then resume from the epoch-1 checkpoint.
+    _, _, _, first = _resume_fit(monkeypatch, part_dir, epochs=2, metrics=_RESUME_METRIC[:2])
+    assert sorted(first) == [0, 1]
+    saved = torch.load(_ckpt(part_dir, 1), weights_only=True)
+    resumed_meta, resumed_logger, resumed_probe, resumed = _resume_fit(
+        monkeypatch, part_dir, epochs=4, metrics=_RESUME_METRIC[2:], ckpt_path=_ckpt(part_dir, 1)
+    )
+
+    # Our epoch count carries on from the checkpoint.
+    assert sorted(resumed) == [2, 3]
+    assert [step for step, _ in resumed_logger.calls][0] == 2
+    # The LR schedule (optimizer LR, warmup and main scheduler state) carries on unchanged.
+    assert resumed_logger.logged("train/lr") == {
+        e: lr for e, lr in full_logger.logged("train/lr").items() if e >= 2
+    }
+    # EarlyStopping's patience count was restored: epoch 1 didn't improve on epoch 0.
+    assert resumed_probe.wait_count_at_start == 1
+    assert resumed_probe.wait_counts == full_probe.wait_counts[2:]
+    # The AdamW state went through the checkpoint into the optimizer.
+    restored = resumed_probe.optimizer_state_at_start
+    assert restored["param_groups"] == saved["optimizer_states"][0]["param_groups"]
+    for idx, state in saved["optimizer_states"][0]["state"].items():
+        for key, value in state.items():
+            assert torch.equal(restored["state"][idx][key], value), (idx, key)
+    # The resumed run ends where the uninterrupted one did.
+    for name, value in full_meta.model.state_dict().items():
+        assert torch.allclose(resumed_meta.model.state_dict()[name], value), name
+
+
+def test_resume_from_final_epoch_is_a_no_op(monkeypatch, tmp_path):
+    _resume_fit(monkeypatch, tmp_path, epochs=4, metrics=_RESUME_METRIC)
+    final = _ckpt(tmp_path, 3)
+    mtime = os.path.getmtime(final)
+
+    _, logger, probe, results = _resume_fit(
+        monkeypatch, tmp_path, epochs=4, metrics=[], ckpt_path=final
+    )
+
+    assert results == {}
+    assert logger.calls == []
+    assert logger.saves == []
+    assert probe.train_batches == 0
+    assert os.path.getmtime(final) == mtime
+
+
+def test_ckpt_loads_with_weights_only(monkeypatch, tmp_path):
+    """``trainer.fit(ckpt_path=...)`` loads with ``torch.load(weights_only=None)``, which
+    torch 2.6+ treats as ``True``; the resume payload must stay within that allowlist."""
+    _resume_fit(monkeypatch, tmp_path, epochs=1, metrics=_RESUME_METRIC[:1])
+    ckpt = torch.load(_ckpt(tmp_path, 0), weights_only=True)
+    assert set(ckpt) >= {"scheduler_state", "warmup_state", "best_monitor", "batches_seen"}
+    assert ckpt["scheduler_state"] is not None
+    assert any("EarlyStopping" in key for key in ckpt["callbacks"])

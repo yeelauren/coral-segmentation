@@ -2,22 +2,39 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import sys
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Literal
 
+import lightning as L
 import torch
+from lightning.pytorch.callbacks import Callback, EarlyStopping
+from torch.utils.data import DataLoader
 
-from mermaidseg.model.meta import _resolve_amp, _resolve_amp_dtype
+from mermaidseg.model.callbacks import EpochReporter, EpochTiming, LoadFailureGuard
+from mermaidseg.model.checkpoint_export import CheckpointExport
+from mermaidseg.model.lightning_module import SegmentationModule
+from mermaidseg.model.meta import MetaModel, _resolve_amp, _resolve_amp_dtype
+from mermaidseg.model.metric_policy import canonical_metric_name, metric_direction
+
+if TYPE_CHECKING:
+    from mermaidseg.logger import Logger
+    from mermaidseg.model.eval import Evaluator
 
 TrainerPrecision = Literal["bf16-mixed", "16-mixed", "32-true"]
 
 
 def trainer_precision(
-    device: torch.device, mixed_precision: bool, mixed_precision_dtype: str | None
+    device: torch.device,
+    mixed_precision: bool,
+    mixed_precision_dtype: str | torch.dtype | None,
 ) -> TrainerPrecision:
     """Map the device and AMP config to a Lightning ``precision`` string.
 
     Reuses ``meta._resolve_amp`` so the rules match ``MetaModel``: autocast only on CUDA and
-    MPS, MPS always bf16, and CUDA falls back to fp32 when bf16 is unsupported.
+    MPS, MPS always bf16, and CUDA falls back to fp32 when bf16 is unsupported. Also takes
+    ``MetaModel``'s already-resolved ``use_amp`` and ``amp_dtype``; resolving them again
+    gives the same answer.
     """
     use_amp, dtype = _resolve_amp(
         device.type, bool(mixed_precision), _resolve_amp_dtype(mixed_precision_dtype)
@@ -25,3 +42,132 @@ def trainer_precision(
     if not use_amp:
         return "32-true"
     return "bf16-mixed" if dtype == torch.bfloat16 else "16-mixed"
+
+
+def fit(
+    meta_model: MetaModel,
+    evaluator: Evaluator,
+    train_loader: DataLoader,
+    val_loaders: list[DataLoader] | DataLoader,
+    *,
+    val_loader_names: Sequence[str] = (),
+    logger: Logger | None = None,
+    epochs: int | None = None,
+    metric_of_interest: str = "miou",
+    early_stopping: bool = False,
+    early_stopping_patience: int = 10,
+    early_stopping_min_delta: float = 0.0,
+    max_load_failure_rate: float | None = 0.05,
+    log_checkpoint: int | None = None,
+    checkpoint_dir: str = ".",
+    callbacks: Sequence[Callback] = (),
+    ckpt_path: str | None = None,
+) -> dict[int, dict]:
+    """Train ``meta_model`` under a Lightning ``Trainer``; the replacement for
+    ``train_model``.
+
+    One of our epochs is ``iterations_per_train_epoch`` training batches (the whole train
+    loader when unset), followed by a validation. ``val_loaders[0]`` is the combined
+    validation loader that picks the best epoch; ``val_loaders[i]`` for ``i >= 1`` is the
+    per-dataset loader ``val_loader_names[i - 1]``, logged as ``validation/{name}/*``. Each
+    validation loader runs ``iterations_per_val_epoch`` batches, or all of its batches when
+    that is unset or the loader is shorter.
+
+    ``epochs`` (default ``training_kwargs.epochs``) is the run's total, so a resumed run
+    still ends there. ``ckpt_path`` resumes from a ``.ckpt`` that ``CheckpointExport``
+    wrote: the weights, optimizer, schedulers, early-stopping patience and our epoch count
+    all carry on. Resuming from the final epoch's checkpoint trains nothing and returns
+    ``{}``.
+
+    Checkpoints go to ``{checkpoint_dir}/model_checkpoints/{run_name}/`` when an epoch is
+    a new best or ``epoch % log_checkpoint == 0``; with a ``logger``, they are also uploaded
+    to MLflow and ``logger.checkpoint_dir`` must equal ``checkpoint_dir``.
+
+    Returns what ``train_model`` returns: per-epoch ``train_metrics``,
+    ``validation_metrics``, ``validation_per_dataset`` (with per-dataset loaders) and
+    ``loss``, keyed by epoch.
+
+    Raises:
+        ValueError: ``val_loader_names`` doesn't name every per-dataset loader, the logger's
+            ``checkpoint_dir`` differs from ``checkpoint_dir``, or early stopping has a
+            patience below 1.
+    """
+    if not isinstance(val_loaders, (list, tuple)):
+        val_loaders = [val_loaders]
+    val_loaders = list(val_loaders)
+    if len(val_loader_names) != len(val_loaders) - 1:
+        raise ValueError(
+            f"val_loader_names must name each per-dataset loader (val_loaders[1:]): got "
+            f"{len(val_loader_names)} names for {len(val_loaders) - 1} loaders."
+        )
+    if logger is not None and logger.checkpoint_dir != checkpoint_dir:
+        # The Logger rotates and protects checkpoint files under its own checkpoint_dir.
+        raise ValueError(
+            f"logger.checkpoint_dir={logger.checkpoint_dir!r} must equal "
+            f"checkpoint_dir={checkpoint_dir!r}."
+        )
+    if early_stopping and early_stopping_patience <= 0:
+        raise ValueError("early_stopping_patience must be > 0 when early_stopping is enabled.")
+
+    epochs = epochs or meta_model.training_kwargs.epochs
+    iters = meta_model.iterations_per_train_epoch or len(train_loader)
+    save_full_state_dict = bool(logger.save_full_state_dict) if logger is not None else False
+
+    module = SegmentationModule(
+        meta_model,
+        evaluator,
+        iters_per_train_epoch=iters,
+        total_epochs=epochs,
+        metric_of_interest=metric_of_interest,
+        min_delta=early_stopping_min_delta,
+        val_loader_names=val_loader_names,
+        save_full_state_dict=save_full_state_dict,
+    )
+
+    # EpochTiming first, so later callbacks read its finished last_epoch. Lightning moves
+    # CheckpointExport (a Checkpoint) after every other callback.
+    timing = EpochTiming()
+    reporter = EpochReporter(logger, timing)
+    trainer_callbacks: list[Callback] = [timing, reporter, LoadFailureGuard(max_load_failure_rate)]
+    if early_stopping:
+        trainer_callbacks.append(
+            EarlyStopping(
+                monitor=module.monitor_key,
+                mode=metric_direction(canonical_metric_name(metric_of_interest)),
+                patience=early_stopping_patience,
+                min_delta=early_stopping_min_delta,
+                check_on_train_epoch_end=False,
+            )
+        )
+    trainer_callbacks.extend(callbacks)
+    trainer_callbacks.append(
+        CheckpointExport(
+            logger, meta_model, checkpoint_dir=checkpoint_dir, log_checkpoint=log_checkpoint
+        )
+    )
+
+    device = torch.device(meta_model.device)
+    trainer = L.Trainer(
+        accelerator=device.type,
+        devices=1,
+        # MetaModel popped mixed_precision{,_dtype} from training_kwargs; use what it resolved.
+        precision=trainer_precision(device, meta_model.use_amp, meta_model.amp_dtype),
+        logger=False,
+        # Lightning 2.6.6 raises on a Checkpoint callback unless checkpointing is enabled.
+        enable_checkpointing=True,
+        enable_progress_bar=sys.stderr.isatty(),
+        default_root_dir=checkpoint_dir,
+        # The defaults would stop at 1000 epochs; the module stops on our batch count.
+        max_epochs=-1,
+        max_steps=-1,
+        check_val_every_n_epoch=None,
+        val_check_interval=iters,
+        # 1.0 runs every loader to its end, as _run_epoch does when the setting is unset.
+        limit_val_batches=meta_model.iterations_per_val_epoch or 1.0,
+        num_sanity_val_steps=0,
+        callbacks=trainer_callbacks,
+    )
+    trainer.fit(
+        module, train_dataloaders=train_loader, val_dataloaders=val_loaders, ckpt_path=ckpt_path
+    )
+    return reporter.results
