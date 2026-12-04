@@ -38,6 +38,10 @@ pytestmark = pytest.mark.filterwarnings("ignore:GPU available but not used")
 # step), so the warning is expected wherever a test feeds an empty batch.
 _SKIP_WARNING = "ignore:`training_step` returned `None`:UserWarning"
 
+# Lightning warns about eval-mode modules before any module hook can run. The tests that
+# start from an eval-mode model (as from_pretrained encoders are) expect it.
+_EVAL_MODE_WARNING = "ignore:Found .* module\\(s\\) in eval mode at the start of training"
+
 
 class _ModeRecordingModel(nn.Module):
     """Standard-mode stub: records ``self.training`` and CPU autocast state per forward."""
@@ -53,6 +57,28 @@ class _ModeRecordingModel(nn.Module):
         self.modes.append(self.training)
         self.forward_autocast.append(torch.is_autocast_enabled("cpu"))
         return types.SimpleNamespace(logits=self.head(self.dropout(x)))
+
+
+class _FrozenEncoderModel(nn.Module):
+    """Stub with an ``encoder`` whose ``freeze_encoder()`` sets it to eval, as a frozen
+    backbone would be; records each forward's top-level and encoder modes."""
+
+    def __init__(self, num_classes: int = NUM_CLASSES, in_ch: int = 3):
+        super().__init__()
+        self.encoder = nn.Sequential(nn.Dropout(p=0.5))
+        self.head = nn.Conv2d(in_ch, num_classes, kernel_size=1)
+        self.freeze_calls = 0
+        self.modes: list[tuple[bool, bool]] = []
+
+    def freeze_encoder(self) -> None:
+        self.freeze_calls += 1
+        self.encoder.eval()
+        for param in self.encoder.parameters():
+            param.requires_grad = False
+
+    def forward(self, x: torch.Tensor) -> types.SimpleNamespace:
+        self.modes.append((self.training, self.encoder.training))
+        return types.SimpleNamespace(logits=self.head(self.encoder(x)))
 
 
 class _ConceptBottleneckStub(nn.Module):
@@ -128,7 +154,14 @@ class _Records(L.Callback):
         self.records.append(pl_module.last_record)
 
 
-def _make_meta(monkeypatch, *, iters_train: int, iters_val: int, cbm: bool = False) -> MetaModel:
+def _make_meta(
+    monkeypatch,
+    *,
+    iters_train: int,
+    iters_val: int,
+    cbm: bool = False,
+    frozen_encoder: bool = False,
+) -> MetaModel:
     if cbm:
         monkeypatch.setattr(models_mod, "CBMStub", _ConceptBottleneckStub, raising=False)
         return MetaModel(
@@ -150,16 +183,20 @@ def _make_meta(monkeypatch, *, iters_train: int, iters_val: int, cbm: bool = Fal
             concept_value2id=CONCEPT_VALUE2ID,
         )
     monkeypatch.setattr(models_mod, "ModeRecordingModel", _ModeRecordingModel, raising=False)
+    monkeypatch.setattr(models_mod, "FrozenEncoderModel", _FrozenEncoderModel, raising=False)
     return MetaModel(
         run_name="lightning-module-test",
         num_classes=NUM_CLASSES,
-        model_kwargs=ConfigDict({"name": "ModeRecordingModel"}),
+        model_kwargs=ConfigDict(
+            {"name": "FrozenEncoderModel" if frozen_encoder else "ModeRecordingModel"}
+        ),
         device="cpu",
         training_kwargs=ConfigDict(
             {
                 "training_mode": "standard",
                 "iterations_per_train_epoch": iters_train,
                 "iterations_per_val_epoch": iters_val,
+                "freeze_encoder": frozen_encoder,
                 "loss": {"type": "CrossEntropyLoss", "ignore_index": 0},
                 "optimizer": {"type": "AdamW", "lr": 1e-2},
             }
@@ -246,6 +283,41 @@ def test_train_eval_modes(monkeypatch):
     )
 
     assert meta.model.modes == [True, True, False, False, True, True, False, False]
+
+
+@pytest.mark.filterwarnings(_EVAL_MODE_WARNING)
+def test_model_built_in_eval_mode_trains_in_train_mode(monkeypatch):
+    """Pretrained encoders come back from ``from_pretrained`` in eval mode; legacy
+    ``_run_epoch`` forces train mode, and Lightning doesn't."""
+    torch.manual_seed(0)
+    meta = _make_meta(monkeypatch, iters_train=2, iters_val=2)
+    meta.model.eval()
+    module = _module(meta, _evaluator(), iters=2, epochs=2)
+
+    _trainer(iters=2, iters_val=2).fit(
+        module, train_dataloaders=_Batches(_batches(2)), val_dataloaders=_Batches(_batches(2))
+    )
+
+    assert meta.model.modes == [True, True, False, False, True, True, False, False]
+
+
+@pytest.mark.filterwarnings(_EVAL_MODE_WARNING)
+def test_encoder_freeze_follows_train_mode_and_survives_validation(monkeypatch):
+    torch.manual_seed(0)
+    meta = _make_meta(monkeypatch, iters_train=2, iters_val=2, frozen_encoder=True)
+    meta.model.eval()
+    calls_before_fit = meta.model.freeze_calls  # MetaModel.__init__ freezes once
+    module = _module(meta, _evaluator(), iters=2, epochs=2)
+
+    _trainer(iters=2, iters_val=2).fit(
+        module, train_dataloaders=_Batches(_batches(2)), val_dataloaders=_Batches(_batches(2))
+    )
+
+    # (model.training, encoder.training): the freeze ran after train(), so the encoder
+    # stays in eval while the rest trains, and validation's mode restore keeps it there.
+    train, val = (True, False), (False, False)
+    assert meta.model.modes == [train, train, val, val, train, train, val, val]
+    assert meta.model.freeze_calls == calls_before_fit + 1
 
 
 def test_loss_is_fp32_outside_autocast(monkeypatch):

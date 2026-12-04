@@ -123,6 +123,14 @@ class SegmentationModule(L.LightningModule):
     def configure_optimizers(self) -> torch.optim.Optimizer:
         return self.meta_model.optimizer
 
+    def on_train_start(self) -> None:
+        # Lightning doesn't put the model in train mode (from_pretrained encoders arrive in
+        # eval mode); legacy _run_epoch does, then re-freezes. Validation restores each
+        # module's captured mode afterwards, so this holds for the whole run.
+        self.model.train()
+        if self.meta_model.freeze_encoder and hasattr(self.model, "freeze_encoder"):
+            self.model.freeze_encoder()
+
     def _step(self, batch: Any, stage: str) -> StepOutputs | None:
         images, source_labels = batch
         if images.numel() == 0:
