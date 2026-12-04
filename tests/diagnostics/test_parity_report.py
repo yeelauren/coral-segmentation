@@ -31,7 +31,7 @@ def _write_run(path: Path, *, engine: str | None, tag: list[str], seed: int = 0)
         args["engine"] = engine
 
     def epoch(miou: float, loss: float) -> dict:
-        metrics = {"accuracy": 0.9, "miou": miou, "f1_per_class": [0.5, 0.7]}
+        metrics = {"accuracy": 0.9, "miou": miou, "miou_weighted": 0.6}
         return {
             "train_metrics": metrics,
             "validation_metrics": {**metrics, "mean_tree_distance": 1.5},
@@ -69,7 +69,7 @@ def test_load_runs_groups_by_engine(tmp_path):
     row = df.iloc[0]
     assert row["final_miou"] == pytest.approx(0.3)
     assert row["final_accuracy"] == pytest.approx(0.9)
-    assert row["final_f1"] == pytest.approx(0.6)
+    assert row["final_miou_weighted"] == pytest.approx(0.6)
     assert row["late_train_loss"] == pytest.approx(1.5)
     assert row["final_tree_distance"] == pytest.approx(1.5)
     assert set(df["group"]) == {"lin"}
@@ -96,12 +96,35 @@ def test_load_runs_without_tree_distance_gives_nan(tmp_path):
     assert math.isnan(df.iloc[0]["final_tree_distance"])
 
 
-def test_main_exits_2_while_band_verdict_is_a_stub(tmp_path, capsys):
+def _two_engine_dir(tmp_path):
     _write_run(tmp_path / "a.json", engine="legacy", tag=["parity=lin"])
     _write_run(tmp_path / "b.json", engine="lightning", tag=["parity=lin"])
+    return ["--runs-dir", str(tmp_path), "--tag", "parity"]
+
+
+def test_main_exits_0_when_every_row_passes(tmp_path, monkeypatch):
+    argv = _two_engine_dir(tmp_path)
+    monkeypatch.setattr(parity, "band_verdict", lambda *a, **k: True)
+    parity.main(argv)
+
+
+def test_main_exits_nonzero_when_a_row_fails(tmp_path, monkeypatch):
+    argv = _two_engine_dir(tmp_path)
+    monkeypatch.setattr(parity, "band_verdict", lambda *a, **k: False)
     with pytest.raises(SystemExit) as exc:
-        parity.main(["--runs-dir", str(tmp_path), "--tag", "parity"])
+        parity.main(argv)
+    assert exc.value.code not in (0, None)
+
+
+def test_main_exits_2_with_todo_message_while_band_verdict_is_a_stub(tmp_path, monkeypatch, capsys):
+    argv = _two_engine_dir(tmp_path)
+
+    def stub(*a, **k):
+        raise NotImplementedError("TODO(Lauren): implement band_verdict")
+
+    monkeypatch.setattr(parity, "band_verdict", stub)
+    with pytest.raises(SystemExit) as exc:
+        parity.main(argv)
     out = capsys.readouterr()
-    if exc.value.code != 2:  # band_verdict implemented: any exit is fine, no traceback
-        return
-    assert "TODO" in out.out + out.err
+    assert exc.value.code == 2
+    assert "TODO" in out.out and "TODO" in out.err

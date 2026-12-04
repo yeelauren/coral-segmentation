@@ -25,7 +25,7 @@ import pandas as pd
 METRICS = (
     "final_miou",
     "final_accuracy",
-    "final_f1",
+    "final_miou_weighted",
     "late_train_loss",
     "final_tree_distance",
 )
@@ -45,16 +45,6 @@ def band_verdict(legacy: Sequence[float], candidate: Sequence[float], widen: flo
         "TODO(Lauren): implement band_verdict (edge inclusivity and the zero-width band are "
         "yours to decide; see the docstring)"
     )
-
-
-def _macro_f1(metrics: dict) -> float:
-    """Mean of ``f1_per_class`` over its finite entries; NaN when absent or not a list."""
-    values = metrics.get("f1_per_class")
-    if not isinstance(values, list):
-        return math.nan
-    arr = np.asarray(values, dtype=float)
-    arr = arr[np.isfinite(arr)]
-    return float(arr.mean()) if arr.size else math.nan
 
 
 def _tag_value(tags: Sequence[str], key: str) -> str | None:
@@ -81,7 +71,7 @@ def _run_row(payload: dict, group: str) -> dict | None:
         "seed": args["seed"] if train_seed is None else train_seed,
         "final_miou": final.get("miou", math.nan),
         "final_accuracy": final.get("accuracy", math.nan),
-        "final_f1": _macro_f1(final),
+        "final_miou_weighted": final.get("miou_weighted", math.nan),
         "late_train_loss": float(np.mean(late)),
         "final_tree_distance": final.get("mean_tree_distance", math.nan),
     }
@@ -91,8 +81,8 @@ def load_runs(runs_dir: Path, tag: str) -> pd.DataFrame:
     """One row per results JSON in ``runs_dir`` whose ``args.tag`` has an entry ``tag=<value>``.
 
     Columns: ``engine`` (missing means legacy), ``group`` (the tag value), ``config``, ``seed``
-    (``train_seed``, else ``seed``), ``final_miou``, ``final_accuracy``, ``final_f1`` (mean of
-    the final epoch's ``f1_per_class``), ``late_train_loss`` (mean ``train/loss`` of the last
+    (``train_seed``, else ``seed``), ``final_miou``, ``final_accuracy``,
+    ``final_miou_weighted``, ``late_train_loss`` (mean ``train/loss`` of the last
     2 epochs) and ``final_tree_distance`` (``mean_tree_distance``; NaN when not logged).
     Metrics are the final epoch's validation metrics.
     """
