@@ -1,0 +1,107 @@
+"""scripts/diagnostics/parity_report.py: load results JSONs and judge engine parity."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/diagnostics/parity_report.py"
+spec = importlib.util.spec_from_file_location("parity_report", SCRIPT)
+parity = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = parity
+spec.loader.exec_module(parity)
+
+TODO_BAND = pytest.mark.xfail(strict=True, reason="TODO(Lauren): implement band_verdict")
+
+
+def _write_run(path: Path, *, engine: str | None, tag: list[str], seed: int = 0) -> None:
+    args = {
+        "seed": 0,
+        "train_seed": seed,
+        "config_training": "configs/training_config_dinov3_linear.yaml",
+        "config_model": "configs/model_config_dinov3_base.yaml",
+        "tag": tag,
+    }
+    if engine is not None:
+        args["engine"] = engine
+
+    def epoch(miou: float, loss: float) -> dict:
+        metrics = {"accuracy": 0.9, "miou": miou, "f1_per_class": [0.5, 0.7]}
+        return {
+            "train_metrics": metrics,
+            "validation_metrics": {**metrics, "mean_tree_distance": 1.5},
+            "loss": {"train/loss": loss},
+        }
+
+    results = {"0": epoch(0.1, 4.0), "1": epoch(0.2, 2.0), "2": epoch(0.3, 1.0)}
+    path.write_text(json.dumps({"args": args, "results": results}))
+
+
+@TODO_BAND
+def test_band_verdict_inside():
+    assert parity.band_verdict([0.10, 0.104, 0.099], [0.101, 0.102, 0.100])
+
+
+@TODO_BAND
+def test_band_verdict_widened_edge():
+    legacy = [0.10, 0.104, 0.099]
+    assert parity.band_verdict(legacy, [0.1055])
+    assert not parity.band_verdict(legacy, [0.107])
+
+
+@TODO_BAND
+def test_band_verdict_zero_range():
+    assert parity.band_verdict([0.1, 0.1, 0.1], [0.1])
+    assert not parity.band_verdict([0.1, 0.1, 0.1], [0.1001])
+
+
+def test_load_runs_groups_by_engine(tmp_path):
+    _write_run(tmp_path / "a.json", engine="legacy", tag=["parity=lin"])
+    _write_run(tmp_path / "b.json", engine="lightning", tag=["parity=lin"])
+    df = parity.load_runs(tmp_path, "parity")
+    assert sorted(df["engine"]) == ["legacy", "lightning"]
+    assert len(df) == 2
+    row = df.iloc[0]
+    assert row["final_miou"] == pytest.approx(0.3)
+    assert row["final_accuracy"] == pytest.approx(0.9)
+    assert row["final_f1"] == pytest.approx(0.6)
+    assert row["late_train_loss"] == pytest.approx(1.5)
+    assert row["final_tree_distance"] == pytest.approx(1.5)
+    assert set(df["group"]) == {"lin"}
+
+
+def test_load_runs_missing_engine_is_legacy_and_filters_by_tag_key(tmp_path):
+    _write_run(tmp_path / "a.json", engine=None, tag=["parity=lora"])
+    _write_run(tmp_path / "b.json", engine="lightning", tag=["recipe=short"])
+    _write_run(tmp_path / "c.json", engine="lightning", tag=["parity2=x"])
+    (tmp_path / "notes.json").write_text("{}")
+    df = parity.load_runs(tmp_path, "parity")
+    assert list(df["engine"]) == ["legacy"]
+    assert list(df["group"]) == ["lora"]
+
+
+def test_load_runs_without_tree_distance_gives_nan(tmp_path):
+    p = tmp_path / "a.json"
+    _write_run(p, engine="legacy", tag=["parity=lin"])
+    d = json.loads(p.read_text())
+    for e in d["results"].values():
+        del e["validation_metrics"]["mean_tree_distance"]
+    p.write_text(json.dumps(d))
+    df = parity.load_runs(tmp_path, "parity")
+    assert math.isnan(df.iloc[0]["final_tree_distance"])
+
+
+def test_main_exits_2_while_band_verdict_is_a_stub(tmp_path, capsys):
+    _write_run(tmp_path / "a.json", engine="legacy", tag=["parity=lin"])
+    _write_run(tmp_path / "b.json", engine="lightning", tag=["parity=lin"])
+    with pytest.raises(SystemExit) as exc:
+        parity.main(["--runs-dir", str(tmp_path), "--tag", "parity"])
+    out = capsys.readouterr()
+    if exc.value.code != 2:  # band_verdict implemented: any exit is fine, no traceback
+        return
+    assert "TODO" in out.out + out.err
