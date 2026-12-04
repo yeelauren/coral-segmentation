@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import subprocess
 import sys
 import types
@@ -290,6 +291,23 @@ def test_min_image_side_defaults_on_in_the_cli():
     assert runner.build_parser().parse_args([]).min_image_side == runner.DEFAULT_MIN_IMAGE_SIDE
 
 
+@pytest.fixture
+def clean_mlflow_env(monkeypatch):
+    """Unset the MLflow env vars connect_local_mlflow writes, and restore them after.
+
+    ``delenv`` on an unset variable records nothing to undo, so set it first: otherwise the
+    URI the code under test writes leaks into later tests (e.g. test_logger's unreachable-
+    server scenario then finds a live local server).
+    """
+    for var in ("MLFLOW_TRACKING_URI", "MLFLOW_HTTP_REQUEST_MAX_RETRIES"):
+        monkeypatch.setenv(var, "unset")
+        monkeypatch.delenv(var)
+    header_logger = logging.getLogger("mlflow.tracking.request_header.registry")
+    level = header_logger.level
+    yield
+    header_logger.setLevel(level)
+
+
 def test_parse_tags_splits_on_first_equals_and_rejects_bare_words():
     assert runner.parse_tags(["purpose=baseline", "q=a=b"]) == {"purpose": "baseline", "q": "a=b"}
     with pytest.raises(ValueError, match="key=value"):
@@ -300,15 +318,15 @@ def test_parse_tags_splits_on_first_equals_and_rejects_bare_words():
     "uri",
     ["arn:aws:sagemaker:us-east-1:000000000000:mlflow-app/x", "https://x.sagemaker.aws/mlflow"],
 )
-def test_connect_local_mlflow_refuses_the_sagemaker_server(uri, monkeypatch):
-    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+@pytest.mark.usefixtures("clean_mlflow_env")
+def test_connect_local_mlflow_refuses_the_sagemaker_server(uri):
     with pytest.raises(SystemExit, match="SageMaker"):
         runner.connect_local_mlflow(uri)
     assert "MLFLOW_TRACKING_URI" not in runner.os.environ
 
 
+@pytest.mark.usefixtures("clean_mlflow_env")
 def test_connect_local_mlflow_fails_fast_when_server_is_down(monkeypatch):
-    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
 
     def down(uri):
         raise RuntimeError("Could not connect")
