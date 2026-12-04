@@ -110,7 +110,8 @@ def fit(
 
     Returns what ``train_model`` returns: per-epoch ``train_metrics``,
     ``validation_metrics``, ``validation_per_dataset`` (with per-dataset loaders) and
-    ``loss``, keyed by epoch.
+    ``loss``, keyed by epoch. ``meta_model.model`` is back on ``meta_model.device`` (the
+    Trainer's teardown moves it to the CPU); the optimizer state is left on the CPU.
 
     Raises:
         ValueError: ``val_loader_names`` doesn't name every per-dataset loader, the logger's
@@ -200,4 +201,7 @@ def fit(
     trainer.fit(
         module, train_dataloaders=train_loader, val_dataloaders=val_loaders, ckpt_path=ckpt_path
     )
+    # Lightning 2.6.6's Strategy.teardown moves the module to the CPU when fit ends; callers
+    # evaluate or save meta_model afterwards on its own device.
+    meta_model.model.to(meta_model.device)
     return reporter.results

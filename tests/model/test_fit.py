@@ -87,6 +87,7 @@ def _meta(
     epochs: int,
     iters_val: int | None = 1,
     scheduler: dict | None = None,
+    device: str = "cpu",
 ) -> MetaModel:
     monkeypatch.setattr(models_mod, "EncoderHeadStub", _EncoderHead, raising=False)
     cfg: dict = {
@@ -109,7 +110,7 @@ def _meta(
         run_name=RUN_NAME,
         num_classes=NUM_CLASSES,
         model_kwargs=ConfigDict({"name": "EncoderHeadStub"}),
-        device="cpu",
+        device=device,
         training_kwargs=ConfigDict(cfg),
     )
 
@@ -300,6 +301,42 @@ def test_fit_returns_results_without_mlflow(monkeypatch, tmp_path):
     assert set(results[0]) == {"train_metrics", "validation_metrics", "loss"}
     assert os.path.isfile(_ckpt(tmp_path, 0))
     assert os.path.isfile(_ckpt(tmp_path, 1))
+
+
+def test_fit_restores_model_device_after_trainer_teardown(monkeypatch, tmp_path):
+    # Lightning 2.6.6's Strategy.teardown moves the module to the CPU when fit ends. On CPU
+    # that move is invisible, so record the order: teardown, then fit's restore.
+    from lightning.pytorch.strategies.strategy import Strategy
+
+    meta = _meta(monkeypatch, iters=1, epochs=1)
+    calls: list = []
+    teardown = Strategy.teardown
+
+    def recording_teardown(self):
+        teardown(self)
+        calls.append("teardown")
+
+    model_to = meta.model.to
+
+    def recording_to(*args, **kwargs):
+        calls.append(("to", *args))
+        return model_to(*args, **kwargs)
+
+    monkeypatch.setattr(Strategy, "teardown", recording_teardown)
+    monkeypatch.setattr(meta.model, "to", recording_to)
+    fit(meta, _evaluator(), _batches(1, seed=1), _batches(1, seed=2), checkpoint_dir=str(tmp_path))
+
+    assert calls[-2:] == ["teardown", ("to", meta.device)]
+    device_type = torch.device(meta.device).type
+    assert all(p.device.type == device_type for p in meta.model.parameters())
+
+
+@pytest.mark.mps
+def test_fit_leaves_model_on_mps(monkeypatch, tmp_path):
+    meta = _meta(monkeypatch, iters=1, epochs=1, device="mps")
+    evaluator = Evaluator(num_classes=NUM_CLASSES, device="mps")
+    fit(meta, evaluator, _batches(1, seed=1), _batches(1, seed=2), checkpoint_dir=str(tmp_path))
+    assert {p.device.type for p in meta.model.parameters()} == {"mps"}
 
 
 def test_short_val_loader(monkeypatch, tmp_path):

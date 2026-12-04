@@ -1301,9 +1301,6 @@ def main() -> None:
                     log_checkpoint=None,
                     checkpoint_dir=str(args.out),
                 )
-                # Lightning's Strategy.teardown moves the model to the CPU when fit ends; the
-                # final evaluation below runs on the run's device.
-                meta_model.model.to(device)
             else:
                 recorder = EpochRecorder(
                     device,
