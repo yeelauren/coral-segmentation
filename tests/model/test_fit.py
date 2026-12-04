@@ -155,9 +155,13 @@ class _Probe(L.Callback):
         self.wait_count_at_start: int | None = None
         self.optimizer_state_at_start: dict | None = None
         self.wait_counts: list[int] = []
+        self.batches_seen_at_end: int | None = None
 
     def setup(self, trainer, pl_module, stage):
         self.trainer = trainer
+
+    def on_train_end(self, trainer, pl_module):
+        self.batches_seen_at_end = pl_module.batches_seen
 
     def on_train_start(self, trainer, pl_module):
         if trainer.early_stopping_callback is not None:
@@ -506,7 +510,17 @@ def test_early_stopping_rejects_non_positive_patience(monkeypatch, tmp_path):
 _RESUME_METRIC = [0.5, 0.4, 0.3, 0.2]
 
 
-def _resume_fit(monkeypatch, tmp_path, *, epochs: int, metrics: list[float], **kwargs):
+def _resume_fit(
+    monkeypatch,
+    tmp_path,
+    *,
+    epochs: int,
+    metrics: list[float],
+    train_batches: int | None = None,
+    **kwargs,
+):
+    """``iterations_per_train_epoch`` is 2; the train loader has ``train_batches`` batches
+    (default 2, so one Lightning epoch is one of ours)."""
     iters = 2
     _metric_sequence(monkeypatch, metrics)
     meta = _meta(monkeypatch, iters=iters, epochs=4, scheduler=SCHEDULER)
@@ -515,7 +529,7 @@ def _resume_fit(monkeypatch, tmp_path, *, epochs: int, metrics: list[float], **k
     results = fit(
         meta,
         _evaluator(),
-        _batches(iters, seed=1),
+        _batches(train_batches or iters, seed=1),
         _batches(1, seed=2),
         logger=logger,
         epochs=epochs,
@@ -563,6 +577,37 @@ def test_resume_continues_epoch_lr_and_patience(monkeypatch, tmp_path):
     # The resumed run ends where the uninterrupted one did.
     for name, value in full_meta.model.state_dict().items():
         assert torch.allclose(resumed_meta.model.state_dict()[name], value), name
+
+
+# Expected here: Lightning 2.6.6 restarts a loader without state_dict/load_state_dict from
+# its first batch, so the resumed data order differs from an uninterrupted run (a plain
+# DataLoader is no different). Our epoch count, MLflow steps and LR schedule don't depend
+# on it; the params do, so this test doesn't compare them.
+@pytest.mark.filterwarnings("ignore:You're resuming from a checkpoint that ended before")
+def test_resume_mid_lightning_epoch(monkeypatch, tmp_path):
+    """The production case: our epoch (2 batches) is shorter than the train loader (5), so
+    the epoch-1 checkpoint (after 4 batches) lands mid-Lightning-epoch."""
+    full_dir, part_dir = tmp_path / "full", tmp_path / "part"
+    _, full_logger, _, full = _resume_fit(
+        monkeypatch, full_dir, epochs=4, metrics=_RESUME_METRIC, train_batches=5
+    )
+    assert sorted(full) == [0, 1, 2, 3]
+
+    _resume_fit(monkeypatch, part_dir, epochs=2, metrics=_RESUME_METRIC[:2], train_batches=5)
+    _, logger, probe, resumed = _resume_fit(
+        monkeypatch,
+        part_dir,
+        epochs=4,
+        metrics=_RESUME_METRIC[2:],
+        train_batches=5,
+        ckpt_path=_ckpt(part_dir, 1),
+    )
+
+    assert sorted(resumed) == [2, 3]
+    assert sorted({step for step, _ in logger.calls}) == [2, 3]
+    assert probe.batches_seen_at_end == 8
+    full_lr = full_logger.logged("train/lr")
+    assert logger.logged("train/lr") == {epoch: full_lr[epoch] for epoch in (2, 3)}
 
 
 def test_resume_from_final_epoch_is_a_no_op(monkeypatch, tmp_path):
