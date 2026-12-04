@@ -595,14 +595,19 @@ class MetaModel:
         running_loss = 0.0
         running_loss_components: dict[str, float] = {}
         metric_results: dict[str, float | NDArray[np.float64]] = {}
-        # Timing (and its cuda syncs) is train-only; validation returns no timing.
-        use_cuda = train and self.device != "cpu" and torch.cuda.is_available()
+        # Timing (and its device syncs) is train-only; validation returns no timing. Without a
+        # sync, async CUDA/MPS kernels make the forward/backward split meaningless.
+        sync = (
+            {"cuda": torch.cuda.synchronize, "mps": torch.mps.synchronize}.get(self.amp_device_type)
+            if train
+            else None
+        )
         data_time_total = forward_time_total = backward_time_total = 0.0
         num_samples = 0
 
         def _now() -> float:
-            if use_cuda:
-                torch.cuda.synchronize()
+            if sync is not None:
+                sync()
             return time.perf_counter()
 
         batch_end = _now()

@@ -77,3 +77,30 @@ def test_mps_train_epoch_runs_head_in_bf16(monkeypatch):
     loss, _, _ = meta.train_epoch([batch], Evaluator(num_classes=NUM_CLASSES, device="mps"))
     assert seen == [BF16]
     assert torch.isfinite(torch.tensor(loss))
+
+
+def _one_batch(device: str):
+    return [(torch.randn(2, 3, 8, 8), torch.randint(0, NUM_CLASSES, (2, 8, 8)))], Evaluator(
+        num_classes=NUM_CLASSES, device=device
+    )
+
+
+def test_cpu_train_epoch_never_syncs_a_device(monkeypatch):
+    meta = _make_meta(monkeypatch, "cpu")
+
+    def fail():
+        raise AssertionError("device sync on CPU")
+
+    monkeypatch.setattr(torch.cuda, "synchronize", fail)
+    monkeypatch.setattr(torch.mps, "synchronize", fail)
+    meta.train_epoch(*_one_batch("cpu"))
+
+
+@pytest.mark.mps
+def test_mps_train_epoch_syncs_for_timing(monkeypatch):
+    meta = _make_meta(monkeypatch, "mps")
+    calls = []
+    real_sync = torch.mps.synchronize
+    monkeypatch.setattr(torch.mps, "synchronize", lambda: calls.append(1) or real_sync())
+    meta.train_epoch(*_one_batch("mps"))
+    assert calls
