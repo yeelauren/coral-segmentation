@@ -38,9 +38,9 @@ pytestmark = pytest.mark.filterwarnings("ignore:GPU available but not used")
 # step), so the warning is expected wherever a test feeds an empty batch.
 _SKIP_WARNING = "ignore:`training_step` returned `None`:UserWarning"
 
-# Lightning warns about eval-mode modules before any module hook can run. The tests that
-# start from an eval-mode model (as from_pretrained encoders are) expect it.
-_EVAL_MODE_WARNING = "ignore:Found .* module\\(s\\) in eval mode at the start of training"
+# Lightning warns about eval-mode modules before on_train_start. The module sets train mode
+# in on_fit_start, which runs before that check, so the warning must not fire.
+_EVAL_MODE_ERROR = "error:Found .* module\\(s\\) in eval mode at the start of training"
 
 
 class _ModeRecordingModel(nn.Module):
@@ -60,24 +60,29 @@ class _ModeRecordingModel(nn.Module):
 
 
 class _FrozenEncoderModel(nn.Module):
-    """Stub with an ``encoder`` whose ``freeze_encoder()`` sets it to eval, as a frozen
-    backbone would be; records each forward's top-level and encoder modes."""
+    """Stub with an ``encoder`` and a ``freeze_encoder()`` that, like the real models,
+    only clears ``requires_grad``. Records ``train``/``eval``/``freeze`` calls in order,
+    and each forward's ``(model.training, encoder.training, encoder frozen)``."""
 
     def __init__(self, num_classes: int = NUM_CLASSES, in_ch: int = 3):
         super().__init__()
-        self.encoder = nn.Sequential(nn.Dropout(p=0.5))
+        self.encoder = nn.Sequential(nn.Conv2d(in_ch, in_ch, kernel_size=1), nn.Dropout(p=0.5))
         self.head = nn.Conv2d(in_ch, num_classes, kernel_size=1)
-        self.freeze_calls = 0
-        self.modes: list[tuple[bool, bool]] = []
+        self.events: list[str] = []
+        self.modes: list[tuple[bool, bool, bool]] = []
+
+    def train(self, mode: bool = True):
+        self.events.append("train" if mode else "eval")
+        return super().train(mode)
 
     def freeze_encoder(self) -> None:
-        self.freeze_calls += 1
-        self.encoder.eval()
+        self.events.append("freeze")
         for param in self.encoder.parameters():
             param.requires_grad = False
 
     def forward(self, x: torch.Tensor) -> types.SimpleNamespace:
-        self.modes.append((self.training, self.encoder.training))
+        frozen = not any(p.requires_grad for p in self.encoder.parameters())
+        self.modes.append((self.training, self.encoder.training, frozen))
         return types.SimpleNamespace(logits=self.head(self.encoder(x)))
 
 
@@ -285,7 +290,7 @@ def test_train_eval_modes(monkeypatch):
     assert meta.model.modes == [True, True, False, False, True, True, False, False]
 
 
-@pytest.mark.filterwarnings(_EVAL_MODE_WARNING)
+@pytest.mark.filterwarnings(_EVAL_MODE_ERROR)
 def test_model_built_in_eval_mode_trains_in_train_mode(monkeypatch):
     """Pretrained encoders come back from ``from_pretrained`` in eval mode; legacy
     ``_run_epoch`` forces train mode, and Lightning doesn't."""
@@ -301,23 +306,26 @@ def test_model_built_in_eval_mode_trains_in_train_mode(monkeypatch):
     assert meta.model.modes == [True, True, False, False, True, True, False, False]
 
 
-@pytest.mark.filterwarnings(_EVAL_MODE_WARNING)
+@pytest.mark.filterwarnings(_EVAL_MODE_ERROR)
 def test_encoder_freeze_follows_train_mode_and_survives_validation(monkeypatch):
     torch.manual_seed(0)
     meta = _make_meta(monkeypatch, iters_train=2, iters_val=2, frozen_encoder=True)
     meta.model.eval()
-    calls_before_fit = meta.model.freeze_calls  # MetaModel.__init__ freezes once
+    events_before_fit = len(meta.model.events)
     module = _module(meta, _evaluator(), iters=2, epochs=2)
 
     _trainer(iters=2, iters_val=2).fit(
         module, train_dataloaders=_Batches(_batches(2)), val_dataloaders=_Batches(_batches(2))
     )
 
-    # (model.training, encoder.training): the freeze ran after train(), so the encoder
-    # stays in eval while the rest trains, and validation's mode restore keeps it there.
-    train, val = (True, False), (False, False)
+    events = meta.model.events[events_before_fit:]
+    # train() first, then the freeze, once per fit, as legacy _run_epoch orders them.
+    assert events[:2] == ["train", "freeze"]
+    assert events.count("freeze") == 1
+    # (model.training, encoder.training, encoder frozen): validation's mode restore brings
+    # back train mode, and the freeze holds for the whole run.
+    train, val = (True, True, True), (False, False, True)
     assert meta.model.modes == [train, train, val, val, train, train, val, val]
-    assert meta.model.freeze_calls == calls_before_fit + 1
 
 
 def test_loss_is_fp32_outside_autocast(monkeypatch):
