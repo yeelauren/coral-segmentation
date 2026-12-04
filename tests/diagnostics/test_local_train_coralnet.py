@@ -288,3 +288,74 @@ def test_min_image_side_drops_small_images_before_the_split(tmp_path, caplog):
 
 def test_min_image_side_defaults_on_in_the_cli():
     assert runner.build_parser().parse_args([]).min_image_side == runner.DEFAULT_MIN_IMAGE_SIDE
+
+
+def test_parse_tags_splits_on_first_equals_and_rejects_bare_words():
+    assert runner.parse_tags(["purpose=baseline", "q=a=b"]) == {"purpose": "baseline", "q": "a=b"}
+    with pytest.raises(ValueError, match="key=value"):
+        runner.parse_tags(["baseline"])
+
+
+@pytest.mark.parametrize(
+    "uri",
+    ["arn:aws:sagemaker:us-east-1:000000000000:mlflow-app/x", "https://x.sagemaker.aws/mlflow"],
+)
+def test_connect_local_mlflow_refuses_the_sagemaker_server(uri, monkeypatch):
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+    with pytest.raises(SystemExit, match="SageMaker"):
+        runner.connect_local_mlflow(uri)
+    assert "MLFLOW_TRACKING_URI" not in runner.os.environ
+
+
+def test_connect_local_mlflow_fails_fast_when_server_is_down(monkeypatch):
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+
+    def down(uri):
+        raise RuntimeError("Could not connect")
+
+    monkeypatch.setattr(runner, "mlflow_connect", down)
+    with pytest.raises(SystemExit, match="make mlflow-local"):
+        runner.connect_local_mlflow("http://127.0.0.1:5050")
+
+
+def test_run_tags_describe_data_split_and_code_and_user_tags_win():
+    args = runner.build_parser().parse_args(
+        ["--root", "d/subset", "d/topup", "--val-mode", "source-fraction"]
+        + ["--tag", "purpose=baseline", "--tag", "split=mine", "--note", "first try"]
+    )
+    setup = types.SimpleNamespace(
+        dataset_dict={("coralnet", "train"): [0] * 5, ("coralnet", "val"): [0] * 2},
+        meta_model=types.SimpleNamespace(
+            amp_device_type="mps", use_amp=True, amp_dtype=torch.bfloat16
+        ),
+    )
+    prov = {"git_sha": "abc", "git_branch": "b", "git_dirty": False}
+    tags = runner.run_tags(args, setup, prov)
+    assert tags["source"] == "local" and tags["precision"] == "bfloat16"
+    assert tags["data.roots"] == "subset,topup"
+    assert (tags["data.train_images"], tags["data.val_images"]) == ("5", "2")
+    assert tags["git.sha"] == "abc" and tags["git.dirty"] == "false"
+    assert tags["purpose"] == "baseline" and tags["split"] == "mine"
+    assert tags["mlflow.note.content"] == "first try"
+
+
+def test_epoch_recorder_forwards_metrics_system_stats_and_checkpoints(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "system_stats", lambda device: {"swap_used_mb": 1.0})
+    calls = []
+    fake = types.SimpleNamespace(
+        log=lambda d, step: calls.append(("log", step, sorted(d))),
+        save_model_checkpoint=lambda m, e, metrics, is_best: calls.append(("ckpt", e, is_best)),
+    )
+    rec = runner.EpochRecorder("cpu", tmp_path / "w.best.pt", mlflow_logger=fake)
+    rec.log({"train/miou": 0.1}, step=0)
+    timing = {"train/time_taken": 2.0, "train/samples_per_sec": 4.0, "train/forward_sec": 1.0}
+    rec.log(timing, step=0)
+    meta = types.SimpleNamespace(model=nn.Linear(2, 2))
+    rec.save_model_checkpoint(meta, 0, {"miou": 0.1}, is_best=True)
+    assert calls == [
+        ("log", 0, ["train/miou"]),
+        ("log", 0, sorted(timing)),
+        ("log", 0, ["system/swap_used_mb", "system/train_loop_samples_per_sec"]),
+        ("ckpt", 0, True),
+    ]
+    assert (tmp_path / "w.best.pt").exists()

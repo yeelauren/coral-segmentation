@@ -27,17 +27,22 @@ Smoke run (minutes on an Apple-silicon laptop)::
 from __future__ import annotations
 
 import argparse
+import contextlib
+import copy
 import json
 import logging
+import os
 import random
 import re
 import subprocess
 import time
 import warnings
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import mlflow
 import numpy as np
 import pandas as pd
 import torch
@@ -52,6 +57,7 @@ from mermaidseg.dataset_reconciliation import (
 from mermaidseg.datasets.coralnet.coralnet_dataset import CoralNetDataset
 from mermaidseg.datasets.coralnet_local.coralnet_local_dataset import select_holdout_sources
 from mermaidseg.io import setup_config
+from mermaidseg.logger import Logger, mlflow_connect
 from mermaidseg.model.eval import Evaluator
 from mermaidseg.model.hierarchy_loss import (
     _label_paths,
@@ -62,6 +68,9 @@ from mermaidseg.model.meta import MetaModel
 from mermaidseg.model.train import train_model
 
 DEFAULT_ROOT = Path("data/coralnet_local_subset")
+# Local runs go to their own MLflow experiment on a local server (`make mlflow-local`),
+# never the SageMaker tracking server.
+DEFAULT_EXPERIMENT = "local-coralnet"
 
 
 MANIFEST_NAME = "subset_manifest.parquet"
@@ -349,19 +358,28 @@ def trainable_state_dict(model: torch.nn.Module) -> dict[str, torch.Tensor]:
 class EpochRecorder:
     """Duck-typed ``train_model`` logger: per-epoch system stats and best-epoch weights.
 
-    ``train_model`` calls ``log`` with the epoch's timing dict and
-    ``save_model_checkpoint`` when the metric of interest improves.
+    ``train_model`` calls ``log`` with each epoch's metrics and timing dicts and
+    ``save_model_checkpoint`` when the metric of interest improves. With ``mlflow_logger``
+    (a :class:`mermaidseg.logger.Logger`) both calls are also forwarded to MLflow, under the
+    same metric names and checkpoint layout as SageMaker runs; per-epoch system stats are
+    logged as ``system/*``. ``train_model`` reads ``log_epochs`` / ``log_checkpoint`` from
+    this object, so no periodic (non-improvement) checkpoints are written.
     """
 
     log_epochs = 1
     log_checkpoint = None
 
-    def __init__(self, device: torch.device, best_path: Path) -> None:
+    def __init__(
+        self, device: torch.device, best_path: Path, mlflow_logger: Logger | None = None
+    ) -> None:
         self.device = device
         self.best_path = best_path
+        self.mlflow_logger = mlflow_logger
         self.epochs: dict[int, dict[str, float]] = {}
 
     def log(self, log_dict: dict[str, Any], step: int) -> None:
+        if self.mlflow_logger is not None:
+            self.mlflow_logger.log(log_dict, step)
         if "train/time_taken" not in log_dict:
             return
         loop_sec = sum(
@@ -373,9 +391,11 @@ class EpochRecorder:
             "train_loop_samples_per_sec": samples / loop_sec if loop_sec else float("nan"),
             **system_stats(self.device),
         }
+        if self.mlflow_logger is not None:
+            self.mlflow_logger.log({f"system/{k}": v for k, v in self.epochs[step].items()}, step)
 
     def save_model_checkpoint(
-        self, meta_model: MetaModel, epoch: int, _metrics: Any, is_best: bool = True
+        self, meta_model: MetaModel, epoch: int, metrics: Any, is_best: bool = True
     ) -> None:
         if is_best:
             self.best_path.parent.mkdir(parents=True, exist_ok=True)
@@ -383,6 +403,146 @@ class EpochRecorder:
                 {"epoch": epoch, "state_dict": trainable_state_dict(meta_model.model)},
                 self.best_path,
             )
+        if self.mlflow_logger is not None:
+            self.mlflow_logger.save_model_checkpoint(meta_model, epoch, metrics, is_best=is_best)
+
+
+def parse_tags(pairs: list[str]) -> dict[str, str]:
+    """``["key=value", ...]`` from ``--tag`` into a dict (the value may contain ``=``)."""
+    tags = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not key.strip():
+            raise ValueError(f"--tag expects key=value, got {pair!r}")
+        tags[key.strip()] = value.strip()
+    return tags
+
+
+def run_tags(args: argparse.Namespace, setup: RunSetup, provenance: dict[str, Any]) -> dict:
+    """MLflow tags that make local runs filterable: where, what data, which split, which
+    code. ``--tag`` values are added last and win on a clash."""
+    ds = setup.dataset_dict
+    split = (
+        f"{args.val_mode}:{args.val_fraction}"
+        if args.val_mode != "source"
+        else f"source:{','.join(map(str, args.val_sources))}"
+    )
+    tags = {
+        "source": "local",
+        "runner": "local_train_coralnet",
+        "device": setup.meta_model.amp_device_type,
+        "precision": str(setup.meta_model.amp_dtype).removeprefix("torch.")
+        if setup.meta_model.use_amp
+        else "fp32",
+        "data.roots": ",".join(r.name for r in as_roots(args.root)),
+        "data.train_images": str(len(ds[("coralnet", "train")])),
+        "data.val_images": str(len(ds[("coralnet", "val")])),
+        "data.min_image_side": str(args.min_image_side),
+        "split": split,
+        "split.seed": str(args.seed),
+        "config.training": Path(args.config_training).stem,
+        "config.model": Path(args.config_model).stem,
+        "git.sha": str(provenance["git_sha"]),
+        "git.branch": str(provenance["git_branch"]),
+        "git.dirty": str(provenance["git_dirty"]).lower(),
+    }
+    if args.note:
+        tags["mlflow.note.content"] = args.note
+    return {**tags, **parse_tags(args.tag)}
+
+
+def connect_local_mlflow(uri: str) -> None:
+    """Point MLflow at ``uri`` (overriding any ``MLFLOW_TRACKING_URI``) and fail fast if
+    the server is down, instead of training a run that never gets logged."""
+    if uri.startswith("arn:") or "sagemaker" in uri:
+        raise SystemExit(
+            f"--mlflow-uri {uri} looks like the SageMaker tracking server; local runs log to "
+            "a local server (make mlflow-local)."
+        )
+    # Logger reads the env var first, so set it rather than relying on the config's uri.
+    os.environ["MLFLOW_TRACKING_URI"] = uri
+    # sagemaker-mlflow (0.3.0) registers a request-header provider that is always active and
+    # parses the tracking URI as an ARN; on an http URI it raises IndexError, which MLflow
+    # catches and logs as a warning on every request. The headers are SageMaker-only.
+    logging.getLogger("mlflow.tracking.request_header.registry").setLevel(logging.ERROR)
+    os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")
+    try:
+        mlflow_connect(uri)
+    except Exception as e:
+        raise SystemExit(
+            f"Cannot reach MLflow at {uri} ({e}). Start it with `make mlflow-local`, "
+            "or pass --no-mlflow to run without tracking."
+        ) from e
+
+
+@contextlib.contextmanager
+def local_mlflow_run(
+    args: argparse.Namespace, setup: RunSetup, provenance: dict[str, Any]
+) -> Iterator[Logger | None]:
+    """An MLflow run for this training run (``None`` with ``--no-mlflow``).
+
+    Logs config, params and tags, the label registry and dataset statistics up front; the
+    run ends FINISHED, or FAILED if training raises.
+    """
+    if not args.mlflow_uri:
+        yield None
+        return
+    connect_local_mlflow(args.mlflow_uri)
+    cfg_logger = copy.deepcopy(setup.cfg)
+    cfg_logger.logger.experiment_name = args.experiment
+    mlflow_logger = Logger(
+        config=cfg_logger,
+        meta_model=setup.meta_model,
+        log_epochs=1,
+        log_checkpoint=1,  # unused: train_model reads EpochRecorder.log_checkpoint (None)
+        checkpoint_dir=str(args.out),
+        id2label=setup.id2label,
+        save_local_checkpoints=False,  # the runner keeps its own .best.pt / .final.pt
+    )
+    if mlflow_logger.mlflow_run_id is None:
+        raise SystemExit(f"MLflow run could not be started at {args.mlflow_uri}; see log.")
+    logging.info(
+        "MLflow run %s in experiment %r at %s",
+        mlflow_logger.mlflow_run_id,
+        args.experiment,
+        args.mlflow_uri,
+    )
+    mlflow.set_tags(run_tags(args, setup, provenance))
+    mlflow.log_params(
+        {
+            f"args.{k}": ",".join(map(str, v)) if isinstance(v, list) else v
+            for k, v in vars(args).items()
+            if k not in ("tag", "note")
+        }
+    )
+    mlflow_logger.log_reconciliation(setup.registry)
+    mlflow_logger.log_dataset_statistics(
+        {split: ds for (_, split), ds in setup.dataset_dict.items()}, setup.registry
+    )
+    try:
+        yield mlflow_logger
+    except BaseException:
+        mlflow.end_run(status="FAILED")
+        raise
+    mlflow_logger.end_run()
+
+
+def log_final_eval(final_eval: dict[str, Any], out_file: Path) -> None:
+    """Final full-val scores as ``final/<pass>/...`` metrics, plus the results JSON."""
+
+    metrics = {}
+    for name, ev in final_eval.items():
+        if name == "scope":
+            continue
+        metrics[f"final/{name}/miou_present"] = ev["miou_present"]
+        metrics[f"final/{name}/pixel_accuracy"] = ev["pixel_accuracy"]
+        for group, g in ev["groups"].items():
+            for key in ("n_classes", "found", "mean_iou", "mean_credit_category"):
+                metrics[f"final/{name}/{group}/{key}"] = g[key]
+        for cls, c in ev["per_class"].items():
+            metrics[f"final/{name}/iou/{cls}"] = c["iou"]
+    mlflow.log_metrics({k: float(v) for k, v in metrics.items()})
+    mlflow.log_artifact(str(out_file), artifact_path="results")
 
 
 @torch.no_grad()
@@ -654,6 +814,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="with AMP on, repeat the final check in fp32 on the same weights",
     )
     ap.add_argument("--out", type=Path, default=Path("data/local_runs"))
+    ap.add_argument(
+        "--mlflow-uri",
+        default=os.environ.get("LOCAL_MLFLOW_URI", "http://127.0.0.1:5050"),
+        help="local MLflow server (make mlflow-local); default $LOCAL_MLFLOW_URI or "
+        "http://127.0.0.1:5050. Never the SageMaker server",
+    )
+    ap.add_argument(
+        "--no-mlflow", dest="mlflow_uri", action="store_const", const="", help="skip MLflow"
+    )
+    ap.add_argument("--experiment", default=DEFAULT_EXPERIMENT, help="MLflow experiment name")
+    ap.add_argument(
+        "--tag",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="extra MLflow run tag (repeatable), e.g. --tag purpose=baseline",
+    )
+    ap.add_argument("--note", default=None, help="MLflow run description")
     return ap
 
 
@@ -861,75 +1039,84 @@ def main() -> None:
     )
 
     args.out.mkdir(parents=True, exist_ok=True)
-    weights_stem = args.out / meta_model.run_name
-    recorder = EpochRecorder(device, best_path=weights_stem.with_suffix(".best.pt"))
-    start = time.time()
-    results = train_model(
-        meta_model=meta_model,
-        evaluator=evaluator,
-        train_loader=train_loader,
-        val_loader=val_loader,
-        logger=recorder,
-    )
-    logging.info("Training finished in %.1f min", (time.time() - start) / 60)
-    torch.save(
-        {"epoch": args.epochs - 1, "state_dict": trainable_state_dict(meta_model.model)},
-        weights_stem.with_suffix(".final.pt"),
-    )
-
-    # Final check on ALL val images (the per-epoch check scores a fixed sample, for
-    # comparability): confusion matrix, scored support, and a rare-class report.
-    target_names = {0: "background", **registry.target_id2label}
-    base_val = dataset_dict[("coralnet", "val")]
-    full_val_loader = DataLoader(base_val, shuffle=False, **{**loader_kwargs, "drop_last": False})
-    scored_points = scored_points_per_class(
-        base_val, list(range(len(base_val))), source_to_target, registry.num_target_classes
-    )
-    paths = class_root_paths(target_names, registry.benthic_hierarchy)
-    credit = {
-        lvl: credit_matrix(paths, registry.num_target_classes, depth)
-        for lvl, depth in CREDIT_LEVELS.items()
-    }
-    final_eval = {"scope": {"images": len(base_val), "points": int(scored_points[1:].sum())}}
-    passes = [("autocast", meta_model.use_amp)]
-    if args.paired_fp32_eval and meta_model.use_amp:
-        passes.append(("fp32", False))
-    for name, use_amp in passes:
-        amp_setting, meta_model.use_amp = meta_model.use_amp, use_amp
-        per_image = per_image_confusion(meta_model, full_val_loader, registry.num_target_classes)
-        meta_model.use_amp = amp_setting
-        cm, images_per_class = _collapse(per_image, registry.num_target_classes)
-        final_eval[name] = summarize_confusion(
-            cm, images_per_class, target_names, scored_points, credit
+    with local_mlflow_run(args, setup, provenance) as mlflow_logger:
+        weights_stem = args.out / meta_model.run_name
+        recorder = EpochRecorder(
+            device, best_path=weights_stem.with_suffix(".best.pt"), mlflow_logger=mlflow_logger
         )
-        final_eval[name]["groups"] = group_report(
-            per_image, scored_points, target_names, paths, credit, seed=args.seed
+        start = time.time()
+        results = train_model(
+            meta_model=meta_model,
+            evaluator=evaluator,
+            train_loader=train_loader,
+            val_loader=val_loader,
+            logger=recorder,
         )
-        for group, g in final_eval[name]["groups"].items():
-            if "/" not in group:
-                logging.info(
-                    "Final eval (%s) %s: %d classes, %d found, mean IoU %.3f [%.3f-%.3f]",
-                    name,
-                    group,
-                    g["n_classes"],
-                    g["found"],
-                    g["mean_iou"],
-                    *g["mean_iou_ci95"],
-                )
+        logging.info("Training finished in %.1f min", (time.time() - start) / 60)
+        torch.save(
+            {"epoch": args.epochs - 1, "state_dict": trainable_state_dict(meta_model.model)},
+            weights_stem.with_suffix(".final.pt"),
+        )
 
-    out_file = args.out / f"{meta_model.run_name}.json"
-    payload = {
-        "args": vars(args),
-        "train_seed": train_seed,
-        "provenance": provenance,
-        "target_id2label": target_names,
-        "points_per_class": points_per_class,
-        "results": results,
-        "epoch_system_stats": recorder.epochs,
-        "final_eval": final_eval,
-    }
-    out_file.write_text(json.dumps(payload, default=_to_json, indent=2))
-    logging.info("Wrote %s", out_file)
+        # Final check on ALL val images (the per-epoch check scores a fixed sample, for
+        # comparability): confusion matrix, scored support, and a rare-class report.
+        target_names = {0: "background", **registry.target_id2label}
+        base_val = dataset_dict[("coralnet", "val")]
+        full_val_loader = DataLoader(
+            base_val, shuffle=False, **{**loader_kwargs, "drop_last": False}
+        )
+        scored_points = scored_points_per_class(
+            base_val, list(range(len(base_val))), source_to_target, registry.num_target_classes
+        )
+        paths = class_root_paths(target_names, registry.benthic_hierarchy)
+        credit = {
+            lvl: credit_matrix(paths, registry.num_target_classes, depth)
+            for lvl, depth in CREDIT_LEVELS.items()
+        }
+        final_eval = {"scope": {"images": len(base_val), "points": int(scored_points[1:].sum())}}
+        passes = [("autocast", meta_model.use_amp)]
+        if args.paired_fp32_eval and meta_model.use_amp:
+            passes.append(("fp32", False))
+        for name, use_amp in passes:
+            amp_setting, meta_model.use_amp = meta_model.use_amp, use_amp
+            per_image = per_image_confusion(
+                meta_model, full_val_loader, registry.num_target_classes
+            )
+            meta_model.use_amp = amp_setting
+            cm, images_per_class = _collapse(per_image, registry.num_target_classes)
+            final_eval[name] = summarize_confusion(
+                cm, images_per_class, target_names, scored_points, credit
+            )
+            final_eval[name]["groups"] = group_report(
+                per_image, scored_points, target_names, paths, credit, seed=args.seed
+            )
+            for group, g in final_eval[name]["groups"].items():
+                if "/" not in group:
+                    logging.info(
+                        "Final eval (%s) %s: %d classes, %d found, mean IoU %.3f [%.3f-%.3f]",
+                        name,
+                        group,
+                        g["n_classes"],
+                        g["found"],
+                        g["mean_iou"],
+                        *g["mean_iou_ci95"],
+                    )
+
+        out_file = args.out / f"{meta_model.run_name}.json"
+        payload = {
+            "args": vars(args),
+            "train_seed": train_seed,
+            "provenance": provenance,
+            "target_id2label": target_names,
+            "points_per_class": points_per_class,
+            "results": results,
+            "epoch_system_stats": recorder.epochs,
+            "final_eval": final_eval,
+        }
+        out_file.write_text(json.dumps(payload, default=_to_json, indent=2))
+        logging.info("Wrote %s", out_file)
+        if mlflow_logger is not None:
+            log_final_eval(final_eval, out_file)
 
 
 if __name__ == "__main__":

@@ -88,12 +88,34 @@ LOCAL_CORALNET_TAG  ?= custom
 # bf16 autocast on MPS: ~1.6x (frozen) / 1.27x (LoRA) faster with the same val mIoU (#208).
 # LOCAL_AMP=--no-mixed-precision for an fp32 run; LOCAL_AMP= to keep the training config's setting.
 LOCAL_AMP           ?= --mixed-precision
+# Runs log to a LOCAL MLflow server (start it with `make mlflow-local`), experiment
+# local-coralnet, never the SageMaker one. LOCAL_MLFLOW_URI= runs without tracking.
+# Each run is tagged recipe=<smoke|short|long|custom>; add your own with
+# LOCAL_TAGS="purpose=baseline loss=focal" (key=value, no spaces in values) and
+# LOCAL_NOTE="free text" for the run description.
+LOCAL_MLFLOW_DIR    ?= $(MAIN_DATA_DIR)/mlflow
+LOCAL_MLFLOW_PORT   ?= 5050
+LOCAL_MLFLOW_URI    ?= http://127.0.0.1:$(LOCAL_MLFLOW_PORT)
+LOCAL_TAGS          ?=
+LOCAL_NOTE          ?=
 
 local-coralnet:
 	mkdir -p $(LOCAL_RUNS_DIR)
 	HF_HUB_OFFLINE=1 uv run python scripts/diagnostics/local_train_coralnet.py \
 		--root $(CORALNET_LOCAL_ROOT) --out $(LOCAL_RUNS_DIR) $(LOCAL_CORALNET_ARGS) $(LOCAL_AMP) \
+		$(if $(LOCAL_MLFLOW_URI),--mlflow-uri $(LOCAL_MLFLOW_URI),--no-mlflow) \
+		--tag recipe=$(LOCAL_CORALNET_TAG) $(foreach t,$(LOCAL_TAGS),--tag $(t)) \
+		$(if $(LOCAL_NOTE),--note "$(LOCAL_NOTE)",) \
 		2>&1 | tee $(LOCAL_RUNS_DIR)/$(LOCAL_CORALNET_TAG)-$$(date +%Y%m%d_%H%M%S).log
+
+# Local MLflow tracking server for the local-coralnet runs (UI at LOCAL_MLFLOW_URI).
+# SQLite + artifacts under the MAIN checkout's data/mlflow, so runs survive worktree cleanup.
+# Port 5050: macOS AirPlay Receiver holds 5000.
+mlflow-local:
+	mkdir -p $(LOCAL_MLFLOW_DIR)/artifacts
+	uv run mlflow server --host 127.0.0.1 --port $(LOCAL_MLFLOW_PORT) \
+		--backend-store-uri sqlite:///$(LOCAL_MLFLOW_DIR)/mlflow.db \
+		--artifacts-destination $(LOCAL_MLFLOW_DIR)/artifacts
 
 # ~1 min: a few steps on a small image sample, to check the pipeline end to end.
 local-coralnet-smoke: LOCAL_CORALNET_TAG  = smoke
