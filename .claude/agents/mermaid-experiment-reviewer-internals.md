@@ -83,7 +83,7 @@ Multi-dataset wiring (`scripts/train.py`):
 ### 4. Multi-Dataset Data Wiring
 - `training.class_subset` reconciled via `SourceLabelRegistry`
 - `training.padding` injected into point-annotation datasets (coralnet, mermaid,
-  pacific, moorea, catlin) — not coralscapes or benthos_yuval
+  pacific, moorea, catlin, coralnet_local) — not coralscapes or benthos_yuval
 - CBM: `training.concept_mapping_path` + `ConceptSchema.from_csv()` must cover
   all active dataset sources
 - `training.label_roll_up` controls hierarchy collapsing in registry

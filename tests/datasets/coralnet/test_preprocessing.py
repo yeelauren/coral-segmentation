@@ -155,7 +155,6 @@ def test_scan_for_missing_resized_images_builds_todo_list():
         output_prefix="etl-outputs/coralnet",
         threshold=2048,
         s3_client=mock_s3,
-        workers=2,
     )
 
     # Existence comes from one paginated LIST, never per-image HEADs

@@ -18,9 +18,8 @@ The dataset class reads the annotations from the a parquet file (currently: s3:/
   parquets ([CoralNet-ETL](../../../wiki/CoralNet-ETL.md)).
 - `scraper/` — scraping utilities and CSV artifacts originally located under
   the repo-root `scraping/` directory.
-- `nbs/` — exploration and annotation-aggregation notebooks for the CoralNet
-  sources. The `CoralNet_Annotations.ipynb` notebook has been superseded by
-  the `etl/` module; treat it as historical reference only.
+- `nbs/` — exploration notebooks for the ETL outputs and the CoralNet to
+  MERMAID label subset.
 
 ## Description
 

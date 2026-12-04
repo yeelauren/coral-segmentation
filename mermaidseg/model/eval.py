@@ -147,9 +147,6 @@ class Evaluator:
             self.concept_metric_dict = {}
             self._binary_accuracy_metrics = {}
 
-    def compute_concept_metric_results(self) -> dict[str, float]:
-        return self._compute_concept_metric_results()
-
     def _compute_concept_metric_results(self) -> dict[str, float]:
         if not self.concept_metric_dict and not self._binary_accuracy_metrics:
             return {}
@@ -280,41 +277,6 @@ class Evaluator:
         metric_results = self.compute_and_reset(include_concepts=is_concept)
         self.epoch += 1
         return metric_results
-
-    @torch.no_grad()
-    def evaluate_image(
-        self,
-        dataloader: DataLoader[tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor]],
-        meta_model: MetaModel,
-        epoch: int = 0,
-        log_epochs: int = 5,
-        proba: bool = False,
-    ) -> tuple[
-        NDArray[np.float64],
-        NDArray[np.int_] | int,
-        NDArray[np.int_] | int,
-    ]:
-        """Return one image, its ground-truth target label, and the model prediction."""
-        meta_model.model.eval()
-        with torch.no_grad():
-            data = next(iter(dataloader))
-            inputs, source_labels = data
-            target_labels = meta_model._to_target_labels(source_labels.long().to(self.device))
-
-            outputs, concept_outputs = meta_model.batch_predict(inputs)
-            if not proba:
-                outputs = outputs.argmax(dim=1)
-
-        image_counter = (
-            epoch % (log_epochs * 5) // 5
-        )  # Rotating 5 images (assuming batch size above 5)
-        image_counter = image_counter % inputs.size(dim=0)  # In case we use a smaller batch size
-
-        image: NDArray[np.float64] = inputs[image_counter].cpu().numpy()
-        label: NDArray[np.int_] = target_labels[image_counter].cpu().numpy()
-        pred: NDArray[np.int_] | NDArray[np.float_] = outputs[image_counter].cpu().numpy()
-
-        return image, label, pred
 
     def evaluate_concepts(self, concept_outputs, concept_labels):
         """Update concept accuracy metrics for taxonomic and binary concepts."""

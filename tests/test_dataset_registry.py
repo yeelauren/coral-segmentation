@@ -22,6 +22,9 @@ _EXPECTED_ORDER = [
     ("coralscapes", "CoralscapesDataset"),
     ("coralscapes_v2", "CoralscapesV2Dataset"),
     ("benthos_yuval", "BenthosYuvalCoralsDataset"),
+    # Appended last: only data_config_coralnet_local.yaml enables it, so runs from the other
+    # configs never construct it and their ConcatDataset order is unchanged.
+    ("coralnet_local", "CoralNetLocalDataset"),
 ]
 
 

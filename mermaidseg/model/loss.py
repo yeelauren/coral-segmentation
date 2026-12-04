@@ -388,13 +388,12 @@ def _tree_distance_loss(
             f"{tuple(distance_matrix.shape)} vs num_classes={num_classes}"
         )
 
-    probs = F.softmax(outputs, dim=1)
-    # (B, H, W, C) distances for each GT class
-    flat_targets = target_labels.clamp(0, num_classes - 1)
-    dist_rows = distance_matrix[flat_targets]  # (B, H, W, C)
-    expected = (probs.permute(0, 2, 3, 1) * dist_rows).sum(dim=-1)
-    valid = expected[valid_mask]
-    return valid.sum() / (valid.numel() + damping_denominator)
+    # Labeled pixels only: point labels leave ~99% of pixels ignored, and a full (B, H, W, C)
+    # distance gather is ~600 MB per batch at 512x512.
+    logits = outputs.permute(0, 2, 3, 1)[valid_mask]  # (N, C)
+    targets = target_labels[valid_mask].clamp(0, num_classes - 1)  # (N,)
+    expected = (F.softmax(logits, dim=1) * distance_matrix[targets]).sum(dim=1)
+    return expected.sum() / (expected.numel() + damping_denominator)
 
 
 def _level_cross_entropy(
@@ -433,14 +432,15 @@ def _level_cross_entropy(
         # Level spans every foreground class — no negative bucket, nothing to separate.
         return outputs.sum() * 0.0
 
-    in_logit = torch.logsumexp(outputs[:, member_mask], dim=1)  # (B, H, W)
-    out_logit = torch.logsumexp(outputs[:, out_mask], dim=1)  # (B, H, W)
-    binary_logits = torch.stack([out_logit, in_logit], dim=1)  # (B, 2, H, W)
-    binary_target = member_mask.long()[target_labels.clamp(0, num_classes - 1)]  # (B, H, W)
+    # Labeled pixels only (see _tree_distance_loss).
+    logits = outputs.permute(0, 2, 3, 1)[valid_mask]  # (N, C)
+    in_logit = torch.logsumexp(logits[:, member_mask], dim=1)  # (N,)
+    out_logit = torch.logsumexp(logits[:, out_mask], dim=1)  # (N,)
+    binary_logits = torch.stack([out_logit, in_logit], dim=1)  # (N, 2)
+    binary_target = member_mask.long()[target_labels[valid_mask].clamp(0, num_classes - 1)]
 
     per_pixel = F.cross_entropy(binary_logits, binary_target, reduction="none")
-    valid = per_pixel[valid_mask]
-    return valid.sum() / (valid.numel() + damping_denominator)
+    return per_pixel.sum() / (per_pixel.numel() + damping_denominator)
 
 
 class TaxonomicalLoss(torch.nn.Module):

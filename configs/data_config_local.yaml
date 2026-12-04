@@ -67,3 +67,7 @@ data:
   pacific_labeled_corals:
     train: None
     val: None
+
+  coralnet_local:  # offline local subset; see configs/data_config_coralnet_local.yaml
+    train: None
+    val: None

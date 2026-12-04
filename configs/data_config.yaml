@@ -92,3 +92,7 @@ data:
     train: None
     val:
       whitelist_subsets: ["reference", "evaluation"]
+
+  coralnet_local:  # offline local subset; see configs/data_config_coralnet_local.yaml
+    train: None
+    val: None

@@ -207,4 +207,3 @@ work until a new default is published as the canonical S3 key.
 
 - [Issue #79](https://github.com/data-mermaid/mermaid-segmentation/issues/79) — reproducible scripts for MERMAID and CoralNet annotation parquets.
 - [Issue #103](https://github.com/data-mermaid/mermaid-segmentation/issues/103) — image-size preprocessing for training speed.
-- `mermaidseg/datasets/coralnet/nbs/CoralNet_Annotations.ipynb` — historical notebook the ETL supersedes.

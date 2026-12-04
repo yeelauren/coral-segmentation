@@ -44,7 +44,8 @@ data:
 Rules:
 - The data config must declare exactly the registered datasets: `pacific_labeled_corals`,
   `moorea_labeled_corals`, `catlin_seaview`, `mermaid`, `coralnet`, `coralscapes`,
-  `coralscapes_v2`, `benthos_yuval`. Missing or unknown names fail `sm-validate`.
+  `coralscapes_v2`, `benthos_yuval`, `coralnet_local` (the offline local subset; keep it at
+  `None` splits for S3 runs). Missing or unknown names fail `sm-validate`.
 - `data.default` provides shared transforms merged into each dataset
 - Per-dataset `train`/`val` may be `None` to skip that split
 - Transforms use `transform:` key (compiled to albumentations by `preprocess_data_config`)

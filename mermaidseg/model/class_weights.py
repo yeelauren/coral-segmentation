@@ -1,7 +1,9 @@
-"""Class-frequency weights from annotation parquet counts (no image I/O).
+"""Class-frequency weights for the loss.
 
-Ticket 2a (1A): count labels in CoralNet/MERMAID annotation tables, map to target ids,
-and write a versioned JSON artifact that training loads into the loss.
+Ticket 2a (1A): count labels in CoralNet/MERMAID annotation tables (no image I/O), map to
+target ids, and write a versioned JSON artifact that training loads into the loss.
+:func:`count_mask_labels` is the slower alternative that counts pixels in the padded
+training masks instead.
 """
 
 from __future__ import annotations
@@ -39,6 +41,33 @@ def inverse_frequency_weights(
         weights[active] /= weights[active].mean()
         weights[active] = np.clip(weights[active], None, max_ratio)
     return weights.astype(np.float64)
+
+
+def sqrt_inverse_frequency_weights(
+    counts: np.ndarray,
+    *,
+    ignore_index: int = 0,
+    const: float = 2_000_000,
+) -> np.ndarray:
+    """Smoothed inverse-square-root weights, ``1 / sqrt(count + const)``, mean-normalized
+    over active classes.
+
+    A gentler alternative to :func:`inverse_frequency_weights`: the square root compresses
+    the gap between common and rare classes, and ``const`` damps classes with few pixels so
+    no clipping is needed. ``const`` is on the scale of pixel counts (the original
+    ``calculate_weights`` applied it to mask pixel counts, as :func:`count_mask_labels`
+    produces); with point-annotation counts it dominates and the weights stay close to 1. Pass ``ignore_index=-1`` to weight and
+    normalize every class.
+    """
+    counts = np.asarray(counts, dtype=np.float64)
+    weights = 1.0 / np.sqrt(counts + const)
+    active = np.ones(len(weights), dtype=bool)
+    if 0 <= ignore_index < len(weights):
+        active[ignore_index] = False
+        weights[ignore_index] = 0.0
+    if active.any():
+        weights[active] /= weights[active].mean()
+    return weights
 
 
 def counts_from_label_series(
@@ -114,6 +143,48 @@ def count_parquet_labels(
         }
         counts += counts_from_label_series(series, name_to_target, num_classes)
         logger.info("Counted labels from %s (%d rows)", path, len(df))
+    return counts
+
+
+def count_mask_labels(
+    dataset: Any,
+    source_to_target: torch.Tensor | np.ndarray,
+    num_classes: int,
+) -> np.ndarray:
+    """Accumulate target-id pixel counts by loading every item's label mask.
+
+    Pixel-mask counterpart of :func:`count_parquet_labels`: counts reflect the masks the
+    model actually trains on (point annotations grown by ``padding``, after the dataset's
+    transform), at the cost of reading every image. Pass an un-augmented (val-transform)
+    dataset so random crops don't skew counts.
+
+    Args:
+        dataset: Indexable dataset returning ``(image, mask)``, or ``(None, None)`` for a
+            failed load (skipped). Masks must already be in global source-id space, i.e.
+            the registry has been attached (:attr:`mermaidseg.experiment.Experiment.registry`).
+        source_to_target: ``(N+1,)`` lookup from global source id to target id, e.g.
+            ``SourceLabelRegistry.source_to_target``.
+        num_classes: Number of target classes including background (``num_target_classes``).
+
+    Returns:
+        ``int64`` array of length ``num_classes``; index 0 counts background pixels.
+    """
+    if isinstance(source_to_target, torch.Tensor):
+        source_to_target = source_to_target.detach().cpu().numpy()
+    lookup = np.asarray(source_to_target, dtype=np.int64)
+    counts = np.zeros(num_classes, dtype=np.int64)
+    skipped = 0
+    for idx in range(len(dataset)):
+        _, mask = dataset[idx]
+        if mask is None:
+            skipped += 1
+            continue
+        if isinstance(mask, torch.Tensor):
+            mask = mask.detach().cpu().numpy()
+        target = lookup[np.asarray(mask, dtype=np.int64)]
+        counts += np.bincount(target.ravel(), minlength=num_classes)[:num_classes]
+    if skipped:
+        logger.warning("count_mask_labels: skipped %d item(s) that failed to load", skipped)
     return counts
 
 

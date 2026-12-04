@@ -1,5 +1,7 @@
 .PHONY: sync logs lcc-log check kernel \
 	train-local train-local-taxonomical train-local-dual compare-local compare-local-coralnet \
+	local-coralnet local-coralnet-smoke local-coralnet-short local-coralnet-long \
+	render-predictions label-studio label-studio-setup \
 	sm-sync sm-check sm-validate sm-dry-run sm-launch sm-smoke sm-require-env \
 	sm-jobs sm-status sm-logs sm-errors sm-metrics sm-require-job
 
@@ -70,6 +72,94 @@ compare-local:
 COMPARE_CORALNET_ARGS ?= --n-train 20 --n-val 10 --steps 60
 compare-local-coralnet:
 	HF_HUB_OFFLINE=1 uv run python scripts/diagnostics/local_loss_compare_coralnet.py $(COMPARE_CORALNET_ARGS)
+
+# --- Local CoralNet training on the downloaded subset (no AWS) ---
+# Runs the real dataset -> registry -> train_model path (scripts/diagnostics/local_train_coralnet.py)
+# on data/coralnet_local_subset, on MPS/CUDA/CPU. Val holds out ~15% of every source's images
+# (--val-mode images); use --val-mode source for the whole-source 5086 holdout. Logs + a results
+# JSON (with per-class IoU and class names) land in LOCAL_RUNS_DIR (gitignored under data/).
+# CORALNET_LOCAL_ROOT may list several dirs, read as one dataset; CORALNET_LOCAL_ALL adds the
+# top-up download (581 more sources). In a worktree, point it at the main checkout's data/.
+CORALNET_LOCAL_ROOT ?= data/coralnet_local_subset
+CORALNET_LOCAL_ALL  ?= data/coralnet_local_subset data/coralnet_local_topup
+LOCAL_RUNS_DIR      ?= data/local_runs
+LOCAL_CORALNET_ARGS ?= --val-mode images --per-class --epochs 5 --iters-per-epoch 100 --val-iters 50
+LOCAL_CORALNET_TAG  ?= custom
+# bf16 autocast on MPS: ~1.6x (frozen) / 1.27x (LoRA) faster with the same val mIoU (#208).
+# LOCAL_AMP=--no-mixed-precision for an fp32 run; LOCAL_AMP= to keep the training config's setting.
+LOCAL_AMP           ?= --mixed-precision
+# Runs log to a LOCAL MLflow server (start it with `make mlflow-local`), experiment
+# local-coralnet, never the SageMaker one. LOCAL_MLFLOW_URI= runs without tracking.
+# Each run is tagged recipe=<smoke|short|long|custom>; add your own with
+# LOCAL_TAGS="purpose=baseline loss=focal" (key=value, no spaces in values) and
+# LOCAL_NOTE="free text" for the run description.
+LOCAL_MLFLOW_DIR    ?= $(MAIN_DATA_DIR)/mlflow
+LOCAL_MLFLOW_PORT   ?= 5050
+LOCAL_MLFLOW_URI    ?= http://127.0.0.1:$(LOCAL_MLFLOW_PORT)
+LOCAL_TAGS          ?=
+LOCAL_NOTE          ?=
+
+local-coralnet:
+	mkdir -p $(LOCAL_RUNS_DIR)
+	HF_HUB_OFFLINE=1 uv run python scripts/diagnostics/local_train_coralnet.py \
+		--root $(CORALNET_LOCAL_ROOT) --out $(LOCAL_RUNS_DIR) $(LOCAL_CORALNET_ARGS) $(LOCAL_AMP) \
+		$(if $(LOCAL_MLFLOW_URI),--mlflow-uri $(LOCAL_MLFLOW_URI),--no-mlflow) \
+		--tag recipe=$(LOCAL_CORALNET_TAG) $(foreach t,$(LOCAL_TAGS),--tag $(t)) \
+		$(if $(LOCAL_NOTE),--note "$(LOCAL_NOTE)",) \
+		2>&1 | tee $(LOCAL_RUNS_DIR)/$(LOCAL_CORALNET_TAG)-$$(date +%Y%m%d_%H%M%S).log
+
+# Local MLflow tracking server for the local-coralnet runs (UI at LOCAL_MLFLOW_URI).
+# SQLite + artifacts under the MAIN checkout's data/mlflow, so runs survive worktree cleanup.
+# Port 5050: macOS AirPlay Receiver holds 5000.
+mlflow-local:
+	mkdir -p $(LOCAL_MLFLOW_DIR)/artifacts
+	uv run mlflow server --host 127.0.0.1 --port $(LOCAL_MLFLOW_PORT) \
+		--backend-store-uri sqlite:///$(LOCAL_MLFLOW_DIR)/mlflow.db \
+		--artifacts-destination $(LOCAL_MLFLOW_DIR)/artifacts
+
+# ~1 min: a few steps on a small image sample, to check the pipeline end to end.
+local-coralnet-smoke: LOCAL_CORALNET_TAG  = smoke
+local-coralnet-smoke: LOCAL_CORALNET_ARGS = --val-mode images --per-class --max-train-images 40 \
+	--max-val-images 16 --epochs 2 --iters-per-epoch 3 --val-iters 2 --batch-size 4
+local-coralnet-smoke: local-coralnet
+
+# ~10 min on an M-series laptop: 5 epochs x 100 steps, batch 8, 400 fixed val images per epoch.
+local-coralnet-short: LOCAL_CORALNET_TAG  = short
+local-coralnet-short: LOCAL_CORALNET_ARGS = --val-mode images --per-class --epochs 5 \
+	--iters-per-epoch 100 --val-iters 50 --batch-size 8
+local-coralnet-short: local-coralnet
+
+# ~1.5 h on an M-series laptop: 20 epochs x 200 steps, batch 8, 400 fixed val images per epoch.
+local-coralnet-long: LOCAL_CORALNET_TAG  = long
+local-coralnet-long: LOCAL_CORALNET_ARGS = --val-mode images --per-class --epochs 20 \
+	--iters-per-epoch 200 --val-iters 50 --batch-size 8
+local-coralnet-long: local-coralnet
+
+# --- Browse predictions in Label Studio (local only; see scripts/diagnostics/render_predictions.py) ---
+# Paths anchor to the MAIN checkout's data/ so this also works from a worktree.
+MAIN_DATA_DIR         := $(abspath $(shell git rev-parse --path-format=absolute --git-common-dir)/../data)
+LABEL_STUDIO_VERSION  ?= 1.23.2
+LABEL_STUDIO_PORT     ?= 8080
+RENDER_SET            ?= lora-vs-focal
+RENDER_RUNS           ?= lora=20261017_221726 focal=20261017_224513
+RENDER_ARGS           ?=
+
+# Render one comparable set of runs (predicts every val photo, checks each rebuilt model
+# reproduces its stored results, writes panels + Label Studio files under data/label_studio_viewer/).
+render-predictions:
+	HF_HUB_OFFLINE=1 uv run python scripts/diagnostics/render_predictions.py --set $(RENDER_SET) \
+		$(foreach r,$(RENDER_RUNS),--run $(r)) $(RENDER_ARGS)
+
+# Local Label Studio (pinned, isolated via uvx, bound to 127.0.0.1; serves files under data/).
+label-studio:
+	LABEL_STUDIO_LOCAL_FILES_SERVING_ENABLED=true \
+	LABEL_STUDIO_LOCAL_FILES_DOCUMENT_ROOT=$(MAIN_DATA_DIR) \
+	uvx --from label-studio==$(LABEL_STUDIO_VERSION) label-studio start \
+		--data-dir $(MAIN_DATA_DIR)/labelstudio_viewer_db --port $(LABEL_STUDIO_PORT) --internal-host 127.0.0.1
+
+# Create a project for a rendered set (needs LABEL_STUDIO_API_KEY; Label Studio must be running).
+label-studio-setup:
+	uv run python scripts/diagnostics/label_studio_setup.py $(MAIN_DATA_DIR)/label_studio_viewer/$(RENDER_SET)
 
 # --- SageMaker TrainingJob (see wiki/SageMaker-Jobs.md) ---
 # Account ARNs in .env (gitignored), loaded by direnv. Login: aws sso login --profile wcs-sso

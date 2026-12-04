@@ -96,7 +96,6 @@ def make_config():
                 "experiment_name": "unit-tests",
                 "uri": None,
                 "save_local_checkpoints": True,
-                "save_local_models": True,
             },
             "model": {
                 "name": "FakeLinear",

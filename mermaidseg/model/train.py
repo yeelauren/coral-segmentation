@@ -199,7 +199,8 @@ def train_model(
             train_timing["num_samples"],
         )
         logging.info("LOSS train %s", train_loss)
-        logging.info("TRAIN METRICS: %s", train_metric_results)
+        id2label = getattr(meta_model, "id2label", None)
+        logging.info("TRAIN METRICS: %s", format_metrics(train_metric_results, id2label))
         epoch_loss_dict["train/loss"] = train_loss
         epoch_loss_dict["train/data_loading_sec"] = train_timing["data_loading_sec"]
         epoch_loss_dict["train/forward_sec"] = train_timing["forward_sec"]
@@ -216,7 +217,7 @@ def train_model(
             val_loss, val_metric_results = meta_model.validation_epoch(val_loader, evaluator)
             epoch_loss_dict["validation/time_taken"] = time.time() - val_start
             logging.info("LOSS valid %s", val_loss)
-            logging.info("VALID METRICS: %s", val_metric_results)
+            logging.info("VALID METRICS: %s", format_metrics(val_metric_results, id2label))
 
             epoch_loss_dict["validation/loss"] = val_loss
             metrics_epoch[epoch]["validation_metrics"] = val_metric_results
@@ -227,7 +228,12 @@ def train_model(
                 for dataset_name, ds_loader in sorted(dataset_val_loaders.items()):
                     ds_loss, ds_metrics = meta_model.validation_epoch(ds_loader, evaluator)
                     prefix = f"validation/{dataset_name}"
-                    logging.info("VALID [%s] loss=%s metrics=%s", dataset_name, ds_loss, ds_metrics)
+                    logging.info(
+                        "VALID [%s] loss=%s metrics=%s",
+                        dataset_name,
+                        ds_loss,
+                        format_metrics(ds_metrics, id2label),
+                    )
                     epoch_loss_dict[f"{prefix}/loss"] = ds_loss
                     _log_metric_dict(logger, prefix, ds_metrics, epoch)
                     per_dataset_metrics[dataset_name] = {"loss": ds_loss, "metrics": ds_metrics}
@@ -341,6 +347,34 @@ def _log_metric_dict(
     logger.log({f"{prefix}/{name}": value for name, value in metric_results.items()}, step=epoch)
 
 
+def format_metrics(
+    metric_results: dict[str, float | NDArray[np.float64]],
+    id2label: dict[int, str] | None = None,
+) -> str:
+    """Readable metrics for the log: scalars on one line, then one line per per-class array.
+
+    Per-class lines list every non-zero class by name (best first); classes not listed are 0.
+    Nothing is dropped, so the log still holds every value when MLflow is unreachable.
+    """
+    scalars, per_class = [], []
+    for name, value in metric_results.items():
+        array = value.detach().cpu().numpy() if isinstance(value, torch.Tensor) else value
+        if isinstance(array, np.ndarray) and array.ndim == 1:
+            nonzero = [i for i in np.argsort(-array, kind="stable") if array[i] != 0]
+            names = id2label or {}
+            listed = ", ".join(f"{names.get(int(i), i)} {array[i]:.3f}" for i in nonzero)
+            per_class.append(
+                f"  {name} ({len(nonzero)}/{array.size} non-zero, others 0): {listed or '-'}"
+            )
+        elif isinstance(array, (int, float, np.number)) or (
+            isinstance(array, np.ndarray) and array.ndim == 0
+        ):
+            scalars.append(f"{name}={float(array):.4f}")
+        else:
+            scalars.append(f"{name}={array}")
+    return "\n".join([" ".join(scalars), *per_class])
+
+
 def evaluate_and_log(
     evaluator: Evaluator,
     loader: DataLoader[tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor]],
@@ -368,6 +402,11 @@ def evaluate_and_log(
         meta_model,
     )
     _log_metric_dict(logger, split, metric_results, epoch)
-    logging.info("%s metrics (epoch %d): %s", split, epoch, metric_results)
+    logging.info(
+        "%s metrics (epoch %d): %s",
+        split,
+        epoch,
+        format_metrics(metric_results, getattr(meta_model, "id2label", None)),
+    )
 
     return metric_results

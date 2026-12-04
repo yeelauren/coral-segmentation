@@ -173,7 +173,7 @@ class CoralNetDataset(BaseCoralDataset):
         :mod:`mermaidseg.dataset_reconciliation.label_mapping` and is applied
         at training time on the GPU via a long-tensor lookup.
         """
-        annotations_path = f"s3://{self.source_bucket}/{self.annotations_path}"
+        annotations_path = self._annotations_uri()
         df_annotations = pd.read_parquet(annotations_path)
         missing = set(self.REQUIRED_COLUMNS) - set(df_annotations.columns)
         if missing:
@@ -194,6 +194,11 @@ class CoralNetDataset(BaseCoralDataset):
 
         df_images = self._derive_df_images_from_annotations(df_annotations)
         return df_annotations, df_images
+
+    def _annotations_uri(self) -> str:
+        """Where :meth:`load_annotations` reads the parquet; override to read a local
+        copy."""
+        return f"s3://{self.source_bucket}/{self.annotations_path}"
 
     def _derive_df_images_from_annotations(self, df_annotations: pd.DataFrame) -> pd.DataFrame:
         columns = ["source_id", "image_id"]

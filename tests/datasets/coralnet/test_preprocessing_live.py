@@ -86,7 +86,6 @@ def test_resize_and_upload_end_to_end(test_bucket, test_s3_client, tmp_path):
         output_prefix=test_prefix,
         threshold=threshold,
         s3_client=test_s3_client,
-        workers=2,
     )
 
     assert len(df_todo) == 1, "Scan should identify 1 image to resize"
@@ -211,7 +210,6 @@ def test_resize_and_upload_multi_source(test_bucket, test_s3_client, tmp_path):
         output_prefix=test_prefix,
         threshold=threshold,
         s3_client=test_s3_client,
-        workers=2,
     )
 
     # Should identify 2 images (s1_large and s2_large, but not s1_small which has needs_resize=False)
@@ -315,7 +313,6 @@ def test_scan_respects_already_resized(test_bucket, test_s3_client, tmp_path):
         output_prefix=test_prefix,
         threshold=threshold,
         s3_client=test_s3_client,
-        workers=2,
     )
 
     assert len(df_todo) == 0, "Phase 1 should skip already-resized images"
@@ -375,7 +372,6 @@ def test_checkpoint_recovery(test_bucket, test_s3_client, tmp_path):
         output_prefix=test_prefix,
         threshold=threshold,
         s3_client=test_s3_client,
-        workers=2,
     )
 
     assert len(df_todo) == 2

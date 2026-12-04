@@ -8,6 +8,7 @@ from mermaidseg.datasets.base_dataset import BaseCoralDataset, worker_init_fn
 from mermaidseg.datasets.benthos_yuval import BenthosYuvalCoralsDataset
 from mermaidseg.datasets.catlin_seaview import CatlinSeaviewDataset
 from mermaidseg.datasets.coralnet import CoralNetDataset
+from mermaidseg.datasets.coralnet_local import CoralNetLocalDataset
 from mermaidseg.datasets.coralscapes import CoralscapesDataset
 from mermaidseg.datasets.coralscapes_v2 import CoralscapesV2Dataset
 from mermaidseg.datasets.mermaid import MermaidDataset
@@ -33,6 +34,8 @@ DATASET_REGISTRY: dict[str, type] = {
     "coralscapes": CoralscapesDataset,
     "coralscapes_v2": CoralscapesV2Dataset,
     "benthos_yuval": BenthosYuvalCoralsDataset,
+    # Offline subset for local runs; appended last so existing seeds keep their sample order.
+    "coralnet_local": CoralNetLocalDataset,
 }
 
 __all__ = [
@@ -41,6 +44,7 @@ __all__ = [
     "BenthosYuvalCoralsDataset",
     "CatlinSeaviewDataset",
     "CoralNetDataset",
+    "CoralNetLocalDataset",
     "CoralscapesDataset",
     "CoralscapesV2Dataset",
     "MermaidDataset",

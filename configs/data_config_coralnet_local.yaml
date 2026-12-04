@@ -1,0 +1,76 @@
+# Offline data config: the local CoralNet subset only, no S3.
+#
+# Reads subset_manifest.parquet and its images from $MERMAIDSEG_CORALNET_LOCAL_DIR
+# (default data/coralnet_local_subset). Labels are already MERMAID names. The validation
+# split holds out whole CoralNet sources covering about holdout_fraction of images, chosen
+# by holdout_seed.
+# For fully offline runs also set MERMAIDSEG_BENTHIC_HIERARCHY_PATH to the subset's
+# benthic_hierarchy.json (label_roll_up and hierarchy metrics need it) and HF_HUB_OFFLINE=1
+# with the DINOv3 backbone already cached.
+data:
+  default:
+    train:
+      transform:
+        SmallestMaxSize:
+          max_size: 1024
+        RandomResizedCrop:
+          size: [512, 512]
+          scale: [0.2, 1]
+          ratio: [0.75, 1.33]
+        HorizontalFlip:
+          p: 0.5
+        VerticalFlip:
+          p: 0.5
+        Normalize:
+          mean: [0.485, 0.456, 0.406]
+          std: [0.229, 0.224, 0.225]
+    val:
+      transform:
+          Resize:
+            width: 512
+            height: 512
+          Normalize:
+            mean: [0.485, 0.456, 0.406]
+            std: [0.229, 0.224, 0.225]
+
+  coralnet_local:
+    train:
+      holdout_fraction: 0.1
+      holdout_seed: 42
+      holdout_role: train
+    val:
+      holdout_fraction: 0.1
+      holdout_seed: 42
+      holdout_role: val
+
+  mermaid:
+    train: None
+    val: None
+
+  coralnet:
+    train: None
+    val: None
+
+  coralscapes:
+    train: None
+    val: None
+
+  coralscapes_v2:
+    train: None
+    val: None
+
+  benthos_yuval:
+    train: None
+    val: None
+
+  catlin_seaview:
+    train: None
+    val: None
+
+  moorea_labeled_corals:
+    train: None
+    val: None
+
+  pacific_labeled_corals:
+    train: None
+    val: None
