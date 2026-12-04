@@ -80,7 +80,9 @@ class CheckpointExport(Checkpoint):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if os.path.exists(path):
             log.warning("Checkpoint file already exists and will be overwritten: %s", path)
-        trainer.save_checkpoint(path)
+        # The full resume state; passing weights_only=False (the default for None) skips
+        # Lightning 2.6.6's INFO line about the unset argument on every save.
+        trainer.save_checkpoint(path, weights_only=False)
         log.info("Checkpoint saved locally: %s", path)
 
         if self.logger is not None:

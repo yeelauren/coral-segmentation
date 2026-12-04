@@ -6,6 +6,7 @@ Runs offline on CPU with a tiny stub model; each test builds its ``Trainer`` inl
 
 from __future__ import annotations
 
+import logging
 import os
 import types
 
@@ -198,6 +199,19 @@ def test_export_without_logger_writes_local_file(monkeypatch, tmp_path):
         iters=1,
     )
     assert os.listdir(_ckpt_dir(tmp_path)) == ["model_epoch0.ckpt"]
+
+
+def test_export_saves_full_state_without_the_default_info_line(monkeypatch, tmp_path, caplog):
+    """``trainer.save_checkpoint`` without ``weights_only`` logs an INFO line per save
+    (Lightning 2.6.6); passing ``weights_only=False`` keeps the same full state, quietly."""
+    caplog.set_level(logging.INFO)
+    meta = _meta(monkeypatch, iters=1)
+    export = CheckpointExport(None, meta, checkpoint_dir=str(tmp_path), log_checkpoint=1)
+    _fit(_module(meta, iters=1, epochs=2), export, tmp_path, iters=1)
+
+    assert not [r for r in caplog.records if "`weights_only` was not set" in r.getMessage()]
+    ckpt = torch.load(os.path.join(_ckpt_dir(tmp_path), "model_epoch1.ckpt"), weights_only=True)
+    assert {"optimizer_states", "callbacks", "loops"} <= set(ckpt)
 
 
 def test_ckpt_is_slim_and_loads(monkeypatch, tmp_path):
