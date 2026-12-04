@@ -35,6 +35,7 @@ import os
 import random
 import re
 import subprocess
+import threading
 import time
 import warnings
 from collections.abc import Iterator
@@ -349,6 +350,123 @@ def system_stats(device: torch.device) -> dict[str, float]:
     return stats
 
 
+# vm_stat counters (cumulative pages since boot) that show memory being pushed to and pulled
+# back from disk. Rates over a window, not levels: swap "in use" lingers long after pressure.
+VM_COUNTERS = {"Swapins": "swapin", "Swapouts": "swapout", "Pageouts": "pageout"}
+
+
+def read_vm_counters() -> dict[str, float] | None:
+    """Cumulative swap/page-out traffic in MB from macOS ``vm_stat`` (``None`` elsewhere)."""
+    try:
+        out = subprocess.run(["vm_stat"], capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    page = re.search(r"page size of (\d+) bytes", out)
+    counts = dict(re.findall(r"^(\w+):\s+(\d+)\.", out, flags=re.MULTILINE))
+    if not page or not all(k in counts for k in VM_COUNTERS):
+        return None
+    return {name: int(counts[key]) * int(page.group(1)) / 1e6 for key, name in VM_COUNTERS.items()}
+
+
+def memory_pressure_level() -> int | None:
+    """macOS kernel memory pressure: 1 normal, 2 warning, 4 critical (``None`` elsewhere)."""
+    try:
+        out = subprocess.run(
+            ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        return int(out.strip())
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return None
+
+
+class MemorySampler:
+    """Background thread sampling swap traffic and pressure level every ``interval`` s.
+
+    Makes no torch calls (safe beside training). :meth:`window` summarizes the samples
+    since a time: mean and peak swap-out / swap-in rates (MB/s) and the worst pressure
+    level, so slow epochs can be told apart from memory pressure.
+    """
+
+    def __init__(self, interval: float = 1.0, read=read_vm_counters, level=memory_pressure_level):
+        self.interval = interval
+        self._read, self._level = read, level
+        self._samples: list[tuple[float, dict[str, float], int | None]] = []
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="memory-sampler", daemon=True)
+
+    def sample(self) -> None:
+        counters = self._read()
+        if counters is not None:
+            with self._lock:
+                self._samples.append((time.monotonic(), counters, self._level()))
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self.sample()
+            self._stop.wait(self.interval)
+
+    def __enter__(self) -> MemorySampler:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+    def window(self, since: float) -> dict[str, float]:
+        """Rates over samples from the last one at or before ``since`` to now."""
+        self.sample()
+        with self._lock:
+            samples = list(self._samples)
+        start = max((i for i, s in enumerate(samples) if s[0] <= since), default=0)
+        win = samples[start:]
+        if len(win) < 2:
+            return {}
+        stats: dict[str, float] = {}
+        elapsed = win[-1][0] - win[0][0]
+        for name in VM_COUNTERS.values():
+            stats[f"{name}_mb_per_s"] = (win[-1][1][name] - win[0][1][name]) / elapsed
+        stats["peak_swapout_mb_per_s"] = max(
+            (b[1]["swapout"] - a[1]["swapout"]) / (b[0] - a[0])
+            for a, b in zip(win, win[1:], strict=False)
+        )
+        levels = [lvl for _, _, lvl in win if lvl is not None]
+        if levels:
+            stats["max_pressure_level"] = float(max(levels))
+        return stats
+
+
+class StepMemoryPeaks:
+    """Per-step MPS memory peaks, read in the training thread around each optimizer step.
+
+    Wraps this run's ``meta_model._optimizer_step`` (one call per training batch). On
+    entry the forward graph is alive, so live tensor memory is near its pre-backward
+    peak; after the step, the driver pool shows what MPS holds including its cache.
+    """
+
+    def __init__(self, meta_model: MetaModel) -> None:
+        self.live_mb = self.pool_mb = 0.0
+        step = meta_model._optimizer_step
+
+        def measured_step(loss: torch.Tensor) -> bool:
+            self.live_mb = max(self.live_mb, torch.mps.current_allocated_memory() / 1e6)
+            applied = step(loss)
+            self.pool_mb = max(self.pool_mb, torch.mps.driver_allocated_memory() / 1e6)
+            return applied
+
+        meta_model._optimizer_step = measured_step
+
+    def take(self) -> dict[str, float]:
+        """Peaks since the last call, then reset."""
+        out = {"peak_mps_live_mb": self.live_mb, "peak_mps_pool_mb": self.pool_mb}
+        self.live_mb = self.pool_mb = 0.0
+        return out
+
+
 def trainable_state_dict(model: torch.nn.Module) -> dict[str, torch.Tensor]:
     """Trained weights only (head, LoRA); the frozen backbone reloads from HF."""
     trainable = {name for name, p in model.named_parameters() if p.requires_grad}
@@ -370,12 +488,20 @@ class EpochRecorder:
     log_checkpoint = None
 
     def __init__(
-        self, device: torch.device, best_path: Path, mlflow_logger: Logger | None = None
+        self,
+        device: torch.device,
+        best_path: Path,
+        mlflow_logger: Logger | None = None,
+        sampler: MemorySampler | None = None,
+        step_peaks: StepMemoryPeaks | None = None,
     ) -> None:
         self.device = device
         self.best_path = best_path
         self.mlflow_logger = mlflow_logger
+        self.sampler = sampler
+        self.step_peaks = step_peaks
         self.epochs: dict[int, dict[str, float]] = {}
+        self._epoch_start = time.monotonic()
 
     def log(self, log_dict: dict[str, Any], step: int) -> None:
         if self.mlflow_logger is not None:
@@ -391,6 +517,12 @@ class EpochRecorder:
             "train_loop_samples_per_sec": samples / loop_sec if loop_sec else float("nan"),
             **system_stats(self.device),
         }
+        # Swap rates cover the whole epoch window (training and validation).
+        if self.sampler is not None:
+            self.epochs[step].update(self.sampler.window(self._epoch_start))
+        if self.step_peaks is not None:
+            self.epochs[step].update(self.step_peaks.take())
+        self._epoch_start = time.monotonic()
         if self.mlflow_logger is not None:
             self.mlflow_logger.log({f"system/{k}": v for k, v in self.epochs[step].items()}, step)
 
@@ -832,6 +964,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="extra MLflow run tag (repeatable), e.g. --tag purpose=baseline",
     )
     ap.add_argument("--note", default=None, help="MLflow run description")
+    ap.add_argument(
+        "--mps-memory-fraction",
+        type=float,
+        default=None,
+        help="cap MPS memory at this fraction of Metal's recommended working set "
+        "(torch.mps.set_per_process_memory_fraction); exceeding it raises OOM instead of "
+        "growing into swap",
+    )
     return ap
 
 
@@ -996,6 +1136,10 @@ def main() -> None:
     random.seed(train_seed)
     np.random.seed(train_seed)
     device = _device(args.device)
+    if args.mps_memory_fraction is not None:
+        if device.type != "mps":
+            raise SystemExit("--mps-memory-fraction only applies on the mps device")
+        torch.mps.set_per_process_memory_fraction(args.mps_memory_fraction)
     provenance = git_provenance(Path(__file__).resolve().parent)
     logging.info("Device: %s | train seed %d | %s", device, train_seed, provenance)
 
@@ -1041,17 +1185,32 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     with local_mlflow_run(args, setup, provenance) as mlflow_logger:
         weights_stem = args.out / meta_model.run_name
-        recorder = EpochRecorder(
-            device, best_path=weights_stem.with_suffix(".best.pt"), mlflow_logger=mlflow_logger
-        )
-        start = time.time()
-        results = train_model(
-            meta_model=meta_model,
-            evaluator=evaluator,
-            train_loader=train_loader,
-            val_loader=val_loader,
-            logger=recorder,
-        )
+        baseline = {"swap_used_mb": swap_used_mb(), "pressure_level": memory_pressure_level()}
+        logging.info("Memory before training: %s", baseline)
+        if mlflow_logger is not None:
+            mlflow.set_tags({f"memory.at_start.{k}": str(v) for k, v in baseline.items()})
+        with MemorySampler() as sampler:
+            recorder = EpochRecorder(
+                device,
+                best_path=weights_stem.with_suffix(".best.pt"),
+                mlflow_logger=mlflow_logger,
+                sampler=sampler,
+                step_peaks=StepMemoryPeaks(meta_model) if device.type == "mps" else None,
+            )
+            start = time.time()
+            results = train_model(
+                meta_model=meta_model,
+                evaluator=evaluator,
+                train_loader=train_loader,
+                val_loader=val_loader,
+                logger=recorder,
+            )
+        for epoch, stats in recorder.epochs.items():
+            logging.info(
+                "Epoch %d memory: %s",
+                epoch,
+                ", ".join(f"{k}={v:.1f}" for k, v in stats.items()),
+            )
         logging.info("Training finished in %.1f min", (time.time() - start) / 60)
         torch.save(
             {"epoch": args.epochs - 1, "state_dict": trainable_state_dict(meta_model.model)},
@@ -1111,6 +1270,7 @@ def main() -> None:
             "points_per_class": points_per_class,
             "results": results,
             "epoch_system_stats": recorder.epochs,
+            "memory_baseline": baseline,
             "final_eval": final_eval,
         }
         out_file.write_text(json.dumps(payload, default=_to_json, indent=2))

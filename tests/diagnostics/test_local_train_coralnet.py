@@ -377,3 +377,77 @@ def test_epoch_recorder_forwards_metrics_system_stats_and_checkpoints(tmp_path, 
         ("ckpt", 0, True),
     ]
     assert (tmp_path / "w.best.pt").exists()
+
+
+VM_STAT_OUT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                   601727.
+Pageouts:                                       100.
+Swapins:                                       2000.
+Swapouts:                                      3000.
+"""
+
+
+def test_read_vm_counters_converts_pages_to_mb(monkeypatch):
+    monkeypatch.setattr(
+        runner.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=VM_STAT_OUT)
+    )
+    assert runner.read_vm_counters() == {
+        "swapin": 2000 * 16384 / 1e6,
+        "swapout": 3000 * 16384 / 1e6,
+        "pageout": 100 * 16384 / 1e6,
+    }
+
+
+def test_memory_sampler_window_reports_mean_and_peak_rates(monkeypatch):
+    clock = iter([0.0, 1.0, 2.0, 3.0])
+    monkeypatch.setattr(runner.time, "monotonic", lambda: next(clock))
+    readings = iter(
+        [
+            {"swapin": 0.0, "swapout": 0.0, "pageout": 0.0},
+            {"swapin": 1.0, "swapout": 10.0, "pageout": 0.0},
+            {"swapin": 2.0, "swapout": 12.0, "pageout": 0.0},
+            {"swapin": 3.0, "swapout": 12.0, "pageout": 3.0},
+        ]
+    )
+    levels = iter([1, 2, 1, 1])
+    sampler = runner.MemorySampler(read=lambda: next(readings), level=lambda: next(levels))
+    for _ in range(3):
+        sampler.sample()  # t = 0, 1, 2; window() adds t = 3
+    stats = sampler.window(since=0.5)  # starts from the last sample at or before 0.5 (t=0)
+    assert stats == {
+        "swapin_mb_per_s": 1.0,
+        "swapout_mb_per_s": 4.0,
+        "pageout_mb_per_s": 1.0,
+        "peak_swapout_mb_per_s": 10.0,
+        "max_pressure_level": 2.0,
+    }
+
+
+def test_memory_sampler_window_is_empty_without_two_samples():
+    sampler = runner.MemorySampler(read=lambda: None, level=lambda: None)
+    assert sampler.window(since=0.0) == {}
+
+
+def test_step_memory_peaks_wraps_optimizer_step_and_resets(monkeypatch):
+    live = iter([100e6, 300e6, 50e6])
+    pool = iter([1e9, 2e9, 1.5e9])
+    monkeypatch.setattr(runner.torch.mps, "current_allocated_memory", lambda: next(live))
+    monkeypatch.setattr(runner.torch.mps, "driver_allocated_memory", lambda: next(pool))
+    steps = []
+    meta = types.SimpleNamespace(_optimizer_step=lambda loss: steps.append(loss) or True)
+    peaks = runner.StepMemoryPeaks(meta)
+    assert meta._optimizer_step("a") is True and meta._optimizer_step("b") is True
+    assert steps == ["a", "b"]
+    assert peaks.take() == {"peak_mps_live_mb": 300.0, "peak_mps_pool_mb": 2000.0}
+    meta._optimizer_step("c")
+    assert peaks.take() == {"peak_mps_live_mb": 50.0, "peak_mps_pool_mb": 1500.0}
+
+
+def test_epoch_recorder_adds_sampler_window_and_step_peaks(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "system_stats", lambda device: {})
+    sampler = types.SimpleNamespace(window=lambda since: {"swapout_mb_per_s": 2.0})
+    peaks = types.SimpleNamespace(take=lambda: {"peak_mps_live_mb": 9.0})
+    rec = runner.EpochRecorder("cpu", tmp_path / "b.pt", sampler=sampler, step_peaks=peaks)
+    rec.log({"train/time_taken": 2.0, "train/samples_per_sec": 4.0, "train/forward_sec": 1.0}, 0)
+    assert rec.epochs[0]["swapout_mb_per_s"] == 2.0
+    assert rec.epochs[0]["peak_mps_live_mb"] == 9.0
