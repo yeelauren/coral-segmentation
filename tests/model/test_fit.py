@@ -11,12 +11,14 @@ import logging
 import math
 import os
 import types
+import warnings
 
 import lightning as L
 import pytest
 import torch
-from lightning.pytorch.callbacks import EarlyStopping
+from lightning.pytorch.callbacks import EarlyStopping, ModelSummary
 from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
 
 import mermaidseg.model.lightning_module as lightning_module
 import mermaidseg.model.models as models_mod
@@ -224,6 +226,8 @@ def test_fit_builds_trainer_and_callbacks_in_order(monkeypatch, tmp_path):
     assert trainer.accelerator.__class__.__name__ == "CPUAccelerator"
     assert trainer.num_devices == 1
 
+    assert not [cb for cb in trainer.callbacks if isinstance(cb, ModelSummary)]
+
     ours = (EpochTiming, EpochReporter, LoadFailureGuard, EarlyStopping, _Probe, CheckpointExport)
     mine = [cb for cb in trainer.callbacks if isinstance(cb, ours)]
     assert len(mine) == len(ours)
@@ -315,6 +319,32 @@ def test_fit_rejects_zero_iterations(monkeypatch, tmp_path, field):
             _batches(1, seed=2),
             checkpoint_dir=str(tmp_path),
         )
+
+
+_SILENCED = ("does not have many workers", "sampler has shuffling enabled")
+
+
+def test_fit_silences_two_lightning_warnings_only_inside_fit(monkeypatch, tmp_path, recwarn):
+    """Workers are the run config's choice and Experiment's combined val loader shuffles
+    on purpose, so fit() hides those two PossibleUserWarnings; the filters don't leak."""
+    meta = _meta(monkeypatch, iters=1, epochs=1, iters_val=1)
+
+    def loader(n: int, *, seed: int, shuffle: bool) -> DataLoader:
+        images, labels = zip(*_batches(n, seed=seed), strict=True)
+        dataset = TensorDataset(torch.cat(images), torch.cat(labels))
+        return DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=shuffle, num_workers=0)
+
+    filters_before = list(warnings.filters)
+    fit(
+        meta,
+        _evaluator(),
+        loader(1, seed=1, shuffle=True),
+        loader(1, seed=2, shuffle=True),
+        checkpoint_dir=str(tmp_path),
+    )
+    messages = [str(w.message) for w in recwarn]
+    assert not [m for m in messages if any(text in m for text in _SILENCED)], messages
+    assert warnings.filters == filters_before
 
 
 def test_fit_rejects_logger_checkpoint_dir_mismatch(monkeypatch, tmp_path):

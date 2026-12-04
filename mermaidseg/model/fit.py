@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import logging
 import sys
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import lightning as L
 import torch
 from lightning.pytorch.callbacks import Callback, EarlyStopping
+from lightning.pytorch.utilities.warnings import PossibleUserWarning
 from torch.utils.data import DataLoader
 
 from mermaidseg.model.callbacks import EpochReporter, EpochTiming, LoadFailureGuard
@@ -62,7 +64,7 @@ class _LegacyEarlyStopping(EarlyStopping):
     def state_key(self) -> str:
         # Lightning derives the key from the class name; pin it to stock EarlyStopping's
         # format so renaming this class can't orphan the saved state on resume.
-        return f"EarlyStopping{({'monitor': self.monitor, 'mode': self.mode})!r}"
+        return f"EarlyStopping{ ({'monitor': self.monitor, 'mode': self.mode})!r}"
 
     def on_validation_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         wait_before = self.wait_count
@@ -205,6 +207,7 @@ def fit(
         # Lightning 2.6.6 raises on a Checkpoint callback unless checkpointing is enabled.
         enable_checkpointing=True,
         enable_progress_bar=sys.stderr.isatty(),
+        enable_model_summary=False,
         default_root_dir=checkpoint_dir,
         # The defaults would stop at 1000 epochs; the module stops on our batch count.
         max_epochs=-1,
@@ -216,9 +219,23 @@ def fit(
         num_sanity_val_steps=0,
         callbacks=trainer_callbacks,
     )
-    trainer.fit(
-        module, train_dataloaders=train_loader, val_dataloaders=val_loaders, ckpt_path=ckpt_path
-    )
+    with warnings.catch_warnings():
+        # Two Lightning 2.6.6 PossibleUserWarnings that don't apply: the run config picks
+        # num_workers (the local runner uses 0 on purpose), and Experiment's combined val
+        # loader shuffles so iterations_per_val_epoch samples differ per epoch, as legacy.
+        warnings.filterwarnings(
+            "ignore",
+            message=r"The '\w+' does not have many workers which may be a bottleneck",
+            category=PossibleUserWarning,
+        )
+        warnings.filterwarnings(
+            "ignore",
+            message=r"Your `val_dataloader`'s sampler has shuffling enabled",
+            category=PossibleUserWarning,
+        )
+        trainer.fit(
+            module, train_dataloaders=train_loader, val_dataloaders=val_loaders, ckpt_path=ckpt_path
+        )
     # Lightning 2.6.6's Strategy.teardown moves the whole module (meta_model's model and loss)
     # to the CPU when fit ends; callers evaluate or save meta_model afterwards on its device.
     module.to(meta_model.device)
