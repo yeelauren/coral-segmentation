@@ -10,7 +10,7 @@ here keys off Lightning's ``global_step`` or ``current_epoch``.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -108,6 +108,8 @@ class SegmentationModule(L.LightningModule):
 
         self.batches_seen = 0
         self.samples_this_epoch = 0
+        # Set when this batch's optimizer step didn't apply, so warmup doesn't advance.
+        self._step_skipped = False
         self.last_record: EpochRecord | None = None
         self._train_loss = _RunningLoss()
         self._train_metrics: dict = {}
@@ -121,7 +123,60 @@ class SegmentationModule(L.LightningModule):
         return f"validation/{self._metric_name}"
 
     def configure_optimizers(self) -> torch.optim.Optimizer:
+        # The schedulers stay with the module, not Lightning: warmup steps per applied
+        # optimizer step and the main scheduler per our epoch, neither of which is a
+        # Lightning interval.
         return self.meta_model.optimizer
+
+    def on_train_batch_start(self, batch: Any, batch_idx: int) -> None:
+        self._step_skipped = False
+
+    def optimizer_step(
+        self,
+        epoch: int,
+        batch_idx: int,
+        optimizer: Any,
+        optimizer_closure: Callable[[], Any] | None = None,
+    ) -> None:
+        # Under 16-mixed the GradScaler skips a step with inf/NaN grads and backs off its
+        # scale; a lower scale afterwards means the step didn't apply, as in legacy
+        # MetaModel._optimizer_step. Other precisions have no scaler.
+        scaler = getattr(self.trainer.precision_plugin, "scaler", None)
+        scale_before = scaler.get_scale() if scaler is not None else None
+        optimizer.step(closure=optimizer_closure)
+        if scale_before is not None and scaler.get_scale() < scale_before:
+            self._step_skipped = True
+
+    def configure_gradient_clipping(
+        self,
+        optimizer: torch.optim.Optimizer,
+        gradient_clip_val: float | None = None,
+        gradient_clip_algorithm: str | None = None,
+    ) -> None:
+        """Clip to ``meta_model.max_grad_norm``, or skip the step on a non-finite norm.
+
+        Runs inside ``optimizer.step`` after backward. On a non-finite norm every grad is
+        set to ``None``, so AdamW leaves the params and its state alone. Under 16-mixed
+        this runs after the GradScaler has unscaled and inf-checked the grads, so the
+        scaler skips the step itself and clearing the grads afterwards is safe.
+        ``max_grad_norm`` of ``None`` or ``<= 0`` disables clipping and this check, as in
+        legacy ``MetaModel._optimizer_step``.
+        """
+        max_norm = self.meta_model.max_grad_norm
+        if max_norm is None or max_norm <= 0:
+            return
+        grad_norm = torch.nn.utils.clip_grad_norm_(self.meta_model._trainable_params, max_norm)
+        if not torch.isfinite(grad_norm):
+            logger.warning(
+                "train_epoch: skipping optimizer step due to non-finite grad norm (value=%s)",
+                grad_norm.item(),
+            )
+            optimizer.zero_grad(set_to_none=True)
+            self._step_skipped = True
+
+    def on_train_batch_end(self, outputs: Any, batch: Any, batch_idx: int) -> None:
+        if not self._step_skipped:
+            self.meta_model._step_warmup_scheduler()
 
     def on_fit_start(self) -> None:
         # Lightning doesn't put the model in train mode (from_pretrained encoders arrive in
@@ -149,9 +204,11 @@ class SegmentationModule(L.LightningModule):
 
         step = self._step(batch, "train_epoch")
         if step is None:
+            self._step_skipped = True
             return None
         if not torch.isfinite(step.loss):
             logger.warning("train_epoch: skipping non-finite loss (value=%s)", step.loss.item())
+            self._step_skipped = True
             return None
         self._train_loss.add(step)
         self.samples_this_epoch += step.target_labels.size(0)
@@ -205,6 +262,7 @@ class SegmentationModule(L.LightningModule):
             is_best = monitor_value > self.best_monitor + self.min_delta
         if is_best:
             self.best_monitor = monitor_value
+        self._step_scheduler(monitor_value)
 
         # Our loss divides by the epoch's batch count, skipped batches included.
         train_loss, train_components = self._train_loss.averaged(self.iters_per_train_epoch)
@@ -219,8 +277,24 @@ class SegmentationModule(L.LightningModule):
             per_dataset=per_dataset,
             monitor_value=monitor_value,
             is_best=is_best,
+            # After the scheduler step, as train_model logs train/lr.
             lr=self.meta_model.optimizer.param_groups[0]["lr"],
         )
         self._train_loss = _RunningLoss()
         self.samples_this_epoch = 0
         self.log(self.monitor_key, monitor_value)
+
+    def _step_scheduler(self, monitor_value: float) -> None:
+        """Step the main scheduler once per our epoch, only after warmup, as
+        ``train_model`` does after validation."""
+        meta = self.meta_model
+        scheduler = meta.scheduler
+        warmup_complete = (
+            meta.warmup_iters == 0 or meta._warmup_iters_completed >= meta.warmup_iters
+        )
+        if scheduler is None or not warmup_complete:
+            return
+        if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
+            scheduler.step(monitor_value)
+        else:
+            scheduler.step()
