@@ -19,12 +19,17 @@ spec.loader.exec_module(parity)
 TODO_BAND = pytest.mark.xfail(strict=True, reason="TODO(Lauren): implement band_verdict")
 
 
-def _write_run(path: Path, *, engine: str | None, tag: list[str], seed: int = 0) -> None:
+def _write_run(
+    path: Path, *, engine: str | None, tag: list[str], seed: int = 0, epochs: int = 3
+) -> None:
     args = {
         "seed": 0,
         "train_seed": seed,
         "config_training": "configs/training_config_dinov3_linear.yaml",
         "config_model": "configs/model_config_dinov3_base.yaml",
+        "epochs": epochs,
+        "iters_per_epoch": 20,
+        "batch_size": 8,
         "tag": tag,
     }
     if engine is not None:
@@ -125,6 +130,30 @@ def test_load_runs_seed_prefers_train_seed(tmp_path):
     p.write_text(json.dumps(d))
     df = parity.load_runs(tmp_path, "parity").set_index(["seed"])
     assert sorted(df.index) == [5, 7]
+
+
+def test_config_label_has_run_shape(tmp_path):
+    _write_run(tmp_path / "a.json", engine="legacy", tag=["parity=lin"])
+    df = parity.load_runs(tmp_path, "parity")
+    assert df.iloc[0]["config"] == (
+        "training_config_dinov3_linear + model_config_dinov3_base epochs=3 iters=20 batch=8"
+    )
+
+
+def test_runs_differing_only_in_epochs_are_not_pooled(tmp_path):
+    for name, engine, epochs in [
+        ("a", "legacy", 3),
+        ("b", "lightning", 3),
+        ("c", "legacy", 5),
+        ("d", "lightning", 5),
+    ]:
+        _write_run(tmp_path / f"{name}.json", engine=engine, tag=["parity=lin"], epochs=epochs)
+    table = parity.build_table(parity.load_runs(tmp_path, "parity"))
+    miou = table[table["metric"] == "miou"]
+    assert len(miou) == 2
+    assert miou["config"].str.contains("epochs=3").sum() == 1
+    assert miou["config"].str.contains("epochs=5").sum() == 1
+    assert all(len(r["legacy"]) == 1 and len(r["lightning"]) == 1 for _, r in miou.iterrows())
 
 
 def _two_engine_dir(tmp_path):

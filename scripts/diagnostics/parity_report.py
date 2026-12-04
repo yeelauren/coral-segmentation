@@ -55,6 +55,19 @@ def _tag_value(tags: Sequence[str], key: str) -> str | None:
     return None
 
 
+def _config_label(args: dict) -> str:
+    """The config files plus the run shape, so runs of different lengths aren't pooled.
+
+    A run written before one of these args existed shows ``None`` for it.
+    """
+    configs = f"{Path(args['config_training']).stem} + {Path(args['config_model']).stem}"
+    shape = (
+        f"epochs={args.get('epochs')} iters={args.get('iters_per_epoch')} "
+        f"batch={args.get('batch_size')}"
+    )
+    return f"{configs} {shape}"
+
+
 def _run_row(payload: dict, group: str) -> dict | None:
     args = payload["args"]
     results = payload.get("results") or {}
@@ -67,7 +80,7 @@ def _run_row(payload: dict, group: str) -> dict | None:
     return {
         "engine": args.get("engine") or "legacy",
         "group": group,
-        "config": f"{Path(args['config_training']).stem} + {Path(args['config_model']).stem}",
+        "config": _config_label(args),
         "seed": args["seed"] if train_seed is None else train_seed,
         "final_miou": final.get("miou", math.nan),
         "final_accuracy": final.get("accuracy", math.nan),
@@ -80,9 +93,10 @@ def _run_row(payload: dict, group: str) -> dict | None:
 def load_runs(runs_dir: Path, tag: str) -> pd.DataFrame:
     """One row per results JSON in ``runs_dir`` whose ``args.tag`` has an entry ``tag=<value>``.
 
-    Columns: ``engine`` (missing means legacy), ``group`` (the tag value), ``config``, ``seed``
-    (``train_seed``, else ``seed``), ``final_miou``, ``final_accuracy``,
-    ``final_miou_weighted``, ``late_train_loss`` (mean ``train/loss`` of the last
+    Columns: ``engine`` (missing means legacy), ``group`` (the tag value), ``config`` (the
+    training and model config stems plus ``epochs``, ``iters_per_epoch`` and
+    ``batch_size``), ``seed`` (``train_seed``, else ``seed``), ``final_miou``,
+    ``final_accuracy``, ``final_miou_weighted``, ``late_train_loss`` (mean ``train/loss`` of the last
     2 epochs) and ``final_tree_distance`` (``mean_tree_distance``; NaN when not logged).
     Metrics are the final epoch's validation metrics.
     """
@@ -138,13 +152,13 @@ def _verdict(legacy: list[float], lightning: list[float]) -> str:
 
 def render(table: pd.DataFrame, verdicts: list[str]) -> str:
     lines = [
-        f"{'group':<9} {'config':<62} {'metric':<15} {'n(leg/lit)':<10} "
+        f"{'group':<9} {'config':<84} {'metric':<15} {'n(leg/lit)':<10} "
         f"{'leg min':>8} {'leg max':>8} {'leg mean':>8} {'lit mean':>8}  verdict"
     ]
     for (_, r), verdict in zip(table.iterrows(), verdicts, strict=True):
         leg, cand = r["legacy"], r["lightning"]
         lines.append(
-            f"{r['group']:<9} {r['config']:<62} {r['metric']:<15} "
+            f"{r['group']:<9} {r['config']:<84} {r['metric']:<15} "
             f"{f'{len(leg)}/{len(cand)}':<10} "
             f"{_fmt(min(leg) if leg else None):>8} {_fmt(max(leg) if leg else None):>8} "
             f"{_fmt(float(np.mean(leg)) if leg else None):>8} "
