@@ -96,6 +96,37 @@ def test_load_runs_without_tree_distance_gives_nan(tmp_path):
     assert math.isnan(df.iloc[0]["final_tree_distance"])
 
 
+def test_load_runs_sorts_epochs_numerically(tmp_path):
+    p = tmp_path / "a.json"
+    _write_run(p, engine="legacy", tag=["parity=lin"])
+    d = json.loads(p.read_text())
+    # Text order would put "11" before "2"; the last numeric epoch is "11".
+    d["results"] = {
+        str(i): {
+            "train_metrics": {},
+            "validation_metrics": {"miou": i / 100, "accuracy": 0.9},
+            "loss": {"train/loss": float(i)},
+        }
+        for i in range(12)
+    }
+    p.write_text(json.dumps(d))
+    row = parity.load_runs(tmp_path, "parity").iloc[0]
+    assert row["final_miou"] == pytest.approx(0.11)
+    assert row["late_train_loss"] == pytest.approx(10.5)
+
+
+def test_load_runs_seed_prefers_train_seed(tmp_path):
+    _write_run(tmp_path / "a.json", engine="legacy", tag=["parity=lin"], seed=7)
+    p = tmp_path / "b.json"
+    _write_run(p, engine="legacy", tag=["parity=lin"], seed=3)
+    d = json.loads(p.read_text())
+    del d["args"]["train_seed"]
+    d["args"]["seed"] = 5
+    p.write_text(json.dumps(d))
+    df = parity.load_runs(tmp_path, "parity").set_index(["seed"])
+    assert sorted(df.index) == [5, 7]
+
+
 def _two_engine_dir(tmp_path):
     _write_run(tmp_path / "a.json", engine="legacy", tag=["parity=lin"])
     _write_run(tmp_path / "b.json", engine="lightning", tag=["parity=lin"])
