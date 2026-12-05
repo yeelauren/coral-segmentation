@@ -33,7 +33,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Literal, get_args, get_origin
 
 import torch
 import yaml
@@ -102,6 +102,17 @@ def _cli_type(annotation: Any) -> Any:
     """The argparse ``type`` for a field annotation: ``int | None`` -> ``int``."""
     non_none = [arg for arg in get_args(annotation) if arg is not type(None)]
     return non_none[0] if non_none else annotation
+
+
+def _resolve_device(name: str) -> torch.device:
+    """``"auto"`` is cuda, then mps, then cpu; any other name is that device."""
+    if name != "auto":
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
 
 
 class Overrides(BaseModel):
@@ -176,6 +187,12 @@ class Overrides(BaseModel):
     auto_shutdown: bool = Field(
         False, description="stop the SageMaker space after a clean training finish"
     )
+    engine: Literal["legacy", "lightning"] = Field(
+        "legacy", description="training loop: legacy train_model or the Lightning fit()"
+    )
+    device: Literal["auto", "cuda", "mps", "cpu"] = Field(
+        "auto", description="compute device; auto picks cuda, then mps, then cpu"
+    )
     log_dir: str = Field("logs", description="directory for log files and PID file")
     failure_report_path: str | None = Field(
         None,
@@ -217,7 +234,10 @@ class Overrides(BaseModel):
                 "help": info.description,
             }
             kind = _cli_type(info.annotation)
-            if kind is bool:
+            if get_origin(info.annotation) is Literal:
+                kwargs["type"] = str
+                kwargs["choices"] = list(get_args(info.annotation))
+            elif kind is bool:
                 kwargs["action"] = argparse.BooleanOptionalAction
             else:
                 kwargs["type"] = kind
@@ -363,7 +383,7 @@ class Experiment:
     ):
         self.spec = spec
         self.config = config
-        self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = device or _resolve_device(spec.overrides.device)
         self._dataset_dict: dict[tuple[str, str], object] | None = None
         self._registry: SourceLabelRegistry | None = None
         self._schema: ConceptSchema | None = None

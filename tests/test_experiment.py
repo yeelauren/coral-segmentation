@@ -525,6 +525,48 @@ def test_cli_bool_flags_accept_both_forms():
     assert o.early_stopping is True and o.persistent_workers is False
 
 
+def test_overrides_engine_and_device_defaults():
+    o = Overrides()
+    assert (o.engine, o.device) == ("legacy", "auto")
+    ns = _parser().parse_args(["--engine", "lightning", "--device", "cpu"])
+    o = Overrides.from_namespace(ns)
+    assert (o.engine, o.device) == ("lightning", "cpu")
+    for bad in (["--engine", "keras"], ["--device", "tpu"]):
+        with pytest.raises(SystemExit):
+            _parser().parse_args(bad)
+
+
+def _bare_experiment(**overrides) -> Experiment:
+    return Experiment(ExperimentSpec(overrides=overrides), SimpleNamespace())
+
+
+def test_auto_device_prefers_mps_when_no_cuda(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    assert _bare_experiment().device == torch.device("mps")
+
+
+def test_auto_device_prefers_cuda_over_mps(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    assert _bare_experiment().device == torch.device("cuda")
+
+
+def test_auto_device_falls_back_to_cpu(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    assert _bare_experiment().device == torch.device("cpu")
+
+
+def test_named_device_override_and_explicit_argument(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert _bare_experiment(device="cpu").device == torch.device("cpu")
+    explicit = Experiment(
+        ExperimentSpec(overrides={"device": "mps"}), SimpleNamespace(), device=torch.device("cpu")
+    )
+    assert explicit.device == torch.device("cpu")
+
+
 def test_cli_unknown_metric_fails_at_parse_time():
     with pytest.raises(SystemExit):
         _parser().parse_args(["--metric-of-interest", "bogus"])
@@ -559,6 +601,20 @@ def test_from_args_run_yaml_then_explicit_flags_win(monkeypatch):
     assert exp.overrides.early_stopping is True  # YAML value kept
     assert exp.overrides.early_stopping_patience == 20
     assert exp.spec.config_training == "configs/training_config_dinov3_focal.yaml"
+
+
+def test_run_yaml_engine_and_device_overrides_reach_train_py(tmp_path):
+    """The SageMaker entrypoint passes only ``--run-yaml``, so ``engine:`` and ``device:``
+    in the YAML's overrides are how a launched job picks the Lightning engine; a flag
+    still wins."""
+    run = _write(
+        tmp_path,
+        {"config": _config_block(overrides={"engine": "lightning", "device": "cuda"})},
+    )
+    spec = ExperimentSpec.from_args(argparse.Namespace(run_yaml=str(run)))
+    assert (spec.overrides.engine, spec.overrides.device) == ("lightning", "cuda")
+    spec = ExperimentSpec.from_args(argparse.Namespace(run_yaml=str(run), engine="legacy"))
+    assert (spec.overrides.engine, spec.overrides.device) == ("legacy", "cuda")
 
 
 def test_run_yaml_false_bool_override_is_applied(tmp_path, monkeypatch):

@@ -48,10 +48,12 @@ from pathlib import Path
 
 import torch
 import yaml
+from torch.utils.data import DataLoader
 
 from mermaidseg.experiment import Experiment, ExperimentSpec
 from mermaidseg.logger import Logger
 from mermaidseg.model.checkpoint import restore_training_state
+from mermaidseg.model.fit import fit
 from mermaidseg.model.train import train_model
 
 _METADATA = Path("/opt/ml/metadata/resource-metadata.json")
@@ -133,6 +135,16 @@ def _take_first_non_empty_batch(loader: object, split: str) -> tuple[torch.Tenso
     raise RuntimeError(
         f"Dry run could not find a non-empty batch for split '{split}'. Check data access credentials and dataset availability."
     )
+
+
+def _identity(batch: object) -> object:
+    return batch
+
+
+def _single_batch_loader(batch: object) -> DataLoader:
+    """A real one-batch loader for ``fit()``, which rejects the list of batches the legacy
+    dry run uses (Lightning's ``CombinedLoader`` would flatten it)."""
+    return DataLoader([batch], batch_size=None, collate_fn=_identity)
 
 
 def _save_failure_report_if_available(
@@ -302,6 +314,7 @@ def _run_training(args: argparse.Namespace) -> None:
         (len(train_loader) + len(val_loader)) * cfg.training.batch_size,
     )
 
+    lightning = experiment.overrides.engine == "lightning"
     report_written = False
 
     def _write_failure_reports_once() -> None:
@@ -322,11 +335,14 @@ def _run_training(args: argparse.Namespace) -> None:
             cfg.training.epochs = max_dry_epochs
             logging.info("Dry run: capping epochs %d → %d", actual_epochs, max_dry_epochs)
         logging.info("Dry run: limiting to 1 batch per epoch")
+        # fit() takes loaders, not lists of batches, so on the Lightning engine each first
+        # batch goes into a real one-batch loader.
+        one_batch = _single_batch_loader if lightning else (lambda batch: [batch])
         try:
-            train_loader = [_take_first_non_empty_batch(train_loader, "train")]
-            val_loader = [_take_first_non_empty_batch(val_loader, "val")]
+            train_loader = one_batch(_take_first_non_empty_batch(train_loader, "train"))
+            val_loader = one_batch(_take_first_non_empty_batch(val_loader, "val"))
             dataset_val_loaders = {
-                name: [_take_first_non_empty_batch(loader, f"val/{name}")]
+                name: one_batch(_take_first_non_empty_batch(loader, f"val/{name}"))
                 for name, loader in dataset_val_loaders.items()
             }
         except RuntimeError:
@@ -370,9 +386,23 @@ def _run_training(args: argparse.Namespace) -> None:
         # that run's latest checkpoint and continue where it left off. On a first launch (no prior
         # run, or no checkpoint yet) start_epoch stays -1 and training begins at epoch 0.
         start_epoch = -1
+        resume_ckpt: str | None = None
         if logger.resumed:
             checkpoint_path = logger.download_latest_checkpoint()
-            if checkpoint_path is not None:
+            if lightning:
+                # fit() resumes from the .ckpt files CheckpointExport writes; a checkpoint a
+                # legacy run uploaded is a different format.
+                if checkpoint_path is not None and str(checkpoint_path).endswith(".ckpt"):
+                    resume_ckpt = str(checkpoint_path)
+                    logging.info("Resuming training from %s (spot restart)", resume_ckpt)
+                else:
+                    logging.warning(
+                        "Logger resumed a run, but its latest checkpoint (%s) is not a Lightning "
+                        ".ckpt; legacy checkpoints can't resume the Lightning engine, so "
+                        "training starts from epoch 0",
+                        checkpoint_path,
+                    )
+            elif checkpoint_path is not None:
                 checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
                 start_epoch = restore_training_state(
                     meta_model.model,
@@ -388,22 +418,41 @@ def _run_training(args: argparse.Namespace) -> None:
                 )
 
         try:
-            # test_loader is None: the multi-dataset config does not define test splits yet,
-            # so there is no test data to evaluate (see data_config.yaml).
-            train_model(
-                meta_model=meta_model,
-                evaluator=evaluator,
-                train_loader=train_loader,
-                val_loader=val_loader,
-                test_loader=None,
-                dataset_val_loaders=dataset_val_loaders,
-                logger=logger,
-                start_epoch=start_epoch,
-                metric_of_interest=experiment.overrides.metric_of_interest,
-                early_stopping=experiment.overrides.early_stopping,
-                early_stopping_patience=experiment.overrides.early_stopping_patience,
-                early_stopping_min_delta=experiment.overrides.early_stopping_min_delta,
-            )
+            if lightning:
+                fit(
+                    meta_model,
+                    evaluator,
+                    train_loader,
+                    val_loader,
+                    dataset_val_loaders=dataset_val_loaders,
+                    logger=logger,
+                    epochs=cfg.training.epochs,
+                    # fit() doesn't read Logger.log_checkpoint.
+                    log_checkpoint=cfg_logger.logger.get("log_checkpoint", 50),
+                    checkpoint_dir=logger.checkpoint_dir,
+                    metric_of_interest=experiment.overrides.metric_of_interest,
+                    early_stopping=experiment.overrides.early_stopping,
+                    early_stopping_patience=experiment.overrides.early_stopping_patience,
+                    early_stopping_min_delta=experiment.overrides.early_stopping_min_delta,
+                    ckpt_path=resume_ckpt,
+                )
+            else:
+                # test_loader is None: the multi-dataset config does not define test splits
+                # yet, so there is no test data to evaluate (see data_config.yaml).
+                train_model(
+                    meta_model=meta_model,
+                    evaluator=evaluator,
+                    train_loader=train_loader,
+                    val_loader=val_loader,
+                    test_loader=None,
+                    dataset_val_loaders=dataset_val_loaders,
+                    logger=logger,
+                    start_epoch=start_epoch,
+                    metric_of_interest=experiment.overrides.metric_of_interest,
+                    early_stopping=experiment.overrides.early_stopping,
+                    early_stopping_patience=experiment.overrides.early_stopping_patience,
+                    early_stopping_min_delta=experiment.overrides.early_stopping_min_delta,
+                )
         finally:
             _write_failure_reports_once()
         logging.info("Training complete")
