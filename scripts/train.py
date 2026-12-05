@@ -147,6 +147,33 @@ def _single_batch_loader(batch: object) -> DataLoader:
     return DataLoader([batch], batch_size=None, collate_fn=_identity)
 
 
+def _lightning_resume_ckpt(logger: Logger) -> str | None:
+    """The ``.ckpt`` a spot restart resumes the Lightning engine from, or ``None`` to
+    start fresh.
+
+    ``fit()`` resumes from the ``.ckpt`` files ``CheckpointExport`` writes; a checkpoint a
+    legacy run uploaded is a different format, so it is skipped with a warning.
+    """
+    if not logger.resumed:
+        return None
+    checkpoint_path = logger.download_latest_checkpoint()
+    if checkpoint_path is None:
+        logging.warning(
+            "Logger resumed a run but found no checkpoint artifact; starting from epoch 0"
+        )
+        return None
+    if not str(checkpoint_path).endswith(".ckpt"):
+        logging.warning(
+            "Logger resumed a run, but its latest checkpoint (%s) is not a Lightning .ckpt; "
+            "legacy checkpoints can't resume the Lightning engine, so training starts from "
+            "epoch 0",
+            checkpoint_path,
+        )
+        return None
+    logging.info("Resuming training from %s (spot restart)", checkpoint_path)
+    return str(checkpoint_path)
+
+
 def _save_failure_report_if_available(
     dataset: object,
     log_dir: Path,
@@ -387,22 +414,11 @@ def _run_training(args: argparse.Namespace) -> None:
         # run, or no checkpoint yet) start_epoch stays -1 and training begins at epoch 0.
         start_epoch = -1
         resume_ckpt: str | None = None
-        if logger.resumed:
+        if lightning:
+            resume_ckpt = _lightning_resume_ckpt(logger)
+        elif logger.resumed:
             checkpoint_path = logger.download_latest_checkpoint()
-            if lightning:
-                # fit() resumes from the .ckpt files CheckpointExport writes; a checkpoint a
-                # legacy run uploaded is a different format.
-                if checkpoint_path is not None and str(checkpoint_path).endswith(".ckpt"):
-                    resume_ckpt = str(checkpoint_path)
-                    logging.info("Resuming training from %s (spot restart)", resume_ckpt)
-                else:
-                    logging.warning(
-                        "Logger resumed a run, but its latest checkpoint (%s) is not a Lightning "
-                        ".ckpt; legacy checkpoints can't resume the Lightning engine, so "
-                        "training starts from epoch 0",
-                        checkpoint_path,
-                    )
-            elif checkpoint_path is not None:
+            if checkpoint_path is not None:
                 checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
                 start_epoch = restore_training_state(
                     meta_model.model,

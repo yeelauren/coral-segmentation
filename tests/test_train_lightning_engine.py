@@ -108,3 +108,39 @@ def test_sigterm_during_lightning_fit_exits_cleanly(tmp_path):
     assert child.returncode == 0, output
     assert "SIGTERM received" in output
     assert not (log_dir / "train.pid").exists()
+
+
+class _FakeLogger:
+    def __init__(self, *, resumed: bool, latest: str | None):
+        self.resumed = resumed
+        self.latest = latest
+        self.downloads = 0
+
+    def download_latest_checkpoint(self) -> str | None:
+        self.downloads += 1
+        return self.latest
+
+
+@pytest.mark.parametrize(
+    ("resumed", "latest", "expected", "downloads", "warning"),
+    [
+        (True, "/tmp/run/model_epoch3.ckpt", "/tmp/run/model_epoch3.ckpt", 1, None),
+        (True, "/tmp/run/epoch3.pt", None, 1, "legacy checkpoints can't resume"),
+        (True, None, None, 1, "found no checkpoint artifact"),
+        (False, "/tmp/run/model_epoch3.ckpt", None, 0, None),
+    ],
+    ids=["ckpt", "legacy-pt", "no-artifact", "not-resumed"],
+)
+def test_lightning_resume_ckpt_choice(resumed, latest, expected, downloads, warning, caplog):
+    """A spot restart resumes only from a ``.ckpt``; anything else starts fresh, loudly."""
+    from scripts.train import _lightning_resume_ckpt
+
+    fake = _FakeLogger(resumed=resumed, latest=latest)
+    with caplog.at_level("WARNING"):
+        assert _lightning_resume_ckpt(fake) == expected
+    assert fake.downloads == downloads
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    if warning is None:
+        assert warnings == []
+    else:
+        assert any(warning in message for message in warnings)
