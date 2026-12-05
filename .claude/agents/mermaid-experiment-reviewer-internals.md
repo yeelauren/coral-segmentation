@@ -97,7 +97,7 @@ Multi-dataset wiring (`scripts/train.py`):
 
 ### 6. Logger / Tracking
 - `logger.uri`, `logger.experiment_name` configured
-- `run_name` set via CLI `--run-name`, applied by `update_config_with_args()`
+- `run_name` set via CLI `--run-name` or a run YAML `run-name` override, applied by `Overrides.apply()`
 - Warn on experiment-name reuse risks
 
 ### 7. Known Limitations (not failures)

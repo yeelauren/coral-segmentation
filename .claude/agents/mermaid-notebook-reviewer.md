@@ -48,7 +48,7 @@ The expected cell order for training notebooks:
 1. Magic commands (%load_ext autoreload)
 2. All imports (single cell)
 3. Environment setup (os.environ, device)
-4. Config loading (get_parser, setup_config)
+4. Config loading (setup_config, Overrides.apply)
 5. Dataset creation (MermaidDataset, transforms)
 6. DataLoader creation (train/val/test splits)
 7. Model creation (MetaModel)

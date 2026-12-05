@@ -90,9 +90,18 @@ Outputs:
 - An MLflow run under the `--run-name` from the YAML's `config.overrides`.
 - Final model artifact at `s3://dev-datamermaid-sm-data/runs/<run-id>/output/`.
 
-A run YAML's `config:` block names the model/training/data/logger configs and any `overrides:`
-(forwarded to `scripts/train.py` as CLI flags). See `sagemaker/runs/example-training.yaml` for the
-shape.
+A run YAML's `config:` block names the model/training/data/logger configs and any `overrides:`.
+The in-container entrypoint passes the file to `scripts/train.py --run-yaml <path>`, which reads
+the block itself. Override keys are the fields of `mermaidseg.experiment.Overrides`, spelled like
+the matching `scripts/train.py` flags without the leading `--` (`run-name`, `num-workers`, ...).
+See `sagemaker/runs/example-training.yaml` for the shape.
+
+The same `--run-yaml` works locally for the `config:` block, and any flag typed on the command
+line wins over the YAML:
+`uv run python scripts/train.py --run-yaml sagemaker/runs/example-training.yaml --epochs 1`.
+The `job:` block is not applied locally. In particular `job.env` (where most run YAMLs pin
+`MERMAID_CORALNET_ANNOTATIONS_PATH`) is only exported on SageMaker; `scripts/train.py` logs a
+warning listing the variables you need to export yourself.
 
 ## Run a processing job
 

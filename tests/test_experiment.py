@@ -1,5 +1,5 @@
 """Tests for the experiment module (``mermaidseg.experiment``): offline validation, the
-config-loading equivalence with the legacy CLI merge, and offline dry-run assembly."""
+override merge and CLI generation, and offline dry-run assembly."""
 
 from __future__ import annotations
 
@@ -16,9 +16,10 @@ from mermaidseg.config_schema import LoggerConfig, ModelConfig, TrainingConfig
 from mermaidseg.experiment import (
     Experiment,
     ExperimentSpec,
+    Overrides,
     offline_target_universe,
 )
-from mermaidseg.io import setup_config, update_config_with_args
+from mermaidseg.io import setup_config
 
 REPO = Path(__file__).resolve().parents[1]
 CONFIGS = REPO / "configs"
@@ -452,59 +453,93 @@ def test_offline_universe_is_nonempty_and_has_snapshot_names():
 # --------------------------------------------------------------------------------------
 
 
-def test_from_args_config_matches_legacy_merge(monkeypatch):
-    """Experiment.from_args must produce the same merged config as the legacy CLI path
-    (setup_config + update_config_with_args) — the behavior-preservation guarantee for
-    PR 2."""
+_FOUR_PATHS = {
+    "data": "configs/data_config_coralnet_mermaid.yaml",
+    "model": "configs/model_config.yaml",
+    "training": "configs/training_config_dinov3_linear.yaml",
+    "logger": "configs/logger_config.yaml",
+}
+
+
+def test_overrides_apply_writes_nine_config_paths(monkeypatch):
     monkeypatch.chdir(REPO)
-    args = argparse.Namespace(
-        config_data="configs/data_config_coralnet_mermaid.yaml",
-        config_model="configs/model_config.yaml",
-        config_training="configs/training_config_dinov3_linear.yaml",
-        config_logger="configs/logger_config.yaml",
+    cfg = setup_config(_FOUR_PATHS)
+    Overrides(
         run_name="rn",
-        experiment_name="baselines",
+        model="m",
+        model_checkpoint="ck",
         epochs=7,
         batch_size=16,
         lr=0.002,
-        seed=123,
-        num_workers=4,
-        metric_of_interest="miou_weighted",
-        early_stopping=True,
-        early_stopping_patience=5,
-        early_stopping_min_delta=0.01,
-        per_class_metrics=None,
-        dry_run=False,
-        auto_shutdown=False,
-        log_dir="logs",
-        failure_report_path=None,
-        model=None,
-        model_checkpoint=None,
-        iterations_per_train_epoch=None,
-        iterations_per_val_epoch=None,
-        log_epochs=None,
-    )
-    exp = Experiment.from_args(args)
-    legacy = update_config_with_args(
-        setup_config(
-            {
-                "data": args.config_data,
-                "training": args.config_training,
-                "model": args.config_model,
-                "logger": args.config_logger,
-            }
-        ),
-        args,
-    )
-    # Every override-affected field matches the legacy merge.
-    assert exp.config.run_name == legacy.run_name == "rn"
-    assert exp.config.training.epochs == legacy.training.epochs == 7
-    assert exp.config.training.batch_size == legacy.training.batch_size == 16
-    assert exp.config.training.optimizer.lr == legacy.training.optimizer.lr == 0.002
-    # Run-params (not in cfg today) are surfaced on the unified override object.
-    assert exp.overrides.seed == 123
-    assert exp.overrides.metric_of_interest == "miou_weighted"
-    assert exp.overrides.early_stopping is True
+        iterations_per_train_epoch=3,
+        iterations_per_val_epoch=2,
+        log_epochs=5,
+    ).apply(cfg)
+    assert cfg.run_name == "rn"
+    assert cfg.model.name == "m" and cfg.model.checkpoint == "ck"
+    assert cfg.training.epochs == 7 and cfg.training.batch_size == 16
+    assert cfg.training.optimizer.lr == 0.002
+    assert cfg.training.iterations_per_train_epoch == 3
+    assert cfg.training.iterations_per_val_epoch == 2
+    assert cfg.logger.log_epochs == 5
+
+
+def test_overrides_apply_skips_none_but_writes_zero(monkeypatch):
+    monkeypatch.chdir(REPO)
+    cfg = setup_config(_FOUR_PATHS)
+    before = cfg.training.epochs
+    Overrides(epochs=None, iterations_per_train_epoch=0).apply(cfg)
+    assert cfg.training.epochs == before
+    assert cfg.training.iterations_per_train_epoch == 0
+
+
+# --------------------------------------------------------------------------------------
+# CLI generation: the parser is derived from Overrides / ExperimentSpec, never hand-written.
+# --------------------------------------------------------------------------------------
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser()
+    ExperimentSpec.add_cli_arguments(p)
+    return p
+
+
+def test_cli_flags_cover_every_override_and_config_field():
+    dests = {a.dest for a in _parser()._actions if a.dest != "help"}
+    assert dests == set(Overrides.model_fields) | {
+        "config_data",
+        "config_model",
+        "config_training",
+        "config_logger",
+    }
+
+
+def test_cli_defaults_live_only_in_overrides():
+    assert vars(_parser().parse_args([])) == {}
+    assert Overrides.from_namespace(argparse.Namespace()).per_class_metrics is None
+
+
+def test_cli_bool_flags_accept_both_forms():
+    ns = _parser().parse_args(["--early-stopping", "--no-persistent-workers"])
+    o = Overrides.from_namespace(ns)
+    assert o.early_stopping is True and o.persistent_workers is False
+
+
+def test_cli_unknown_metric_fails_at_parse_time():
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["--metric-of-interest", "bogus"])
+
+
+def test_cli_typo_flag_fails_at_parse_time():
+    # Not `--epoch`: argparse accepts an unambiguous prefix of `--epochs` (allow_abbrev).
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["--epocs", "3"])
+
+
+def test_from_namespace_over_base_keeps_untouched_fields():
+    base = Overrides(seed=7, early_stopping=True)
+    o = Overrides.from_namespace(argparse.Namespace(epochs=3), base=base)
+    assert (o.seed, o.early_stopping, o.epochs) == (7, True, 3)
 
 
 def test_from_run_yaml_loads_spec_and_applies_overrides(monkeypatch):
@@ -514,6 +549,29 @@ def test_from_run_yaml_loads_spec_and_applies_overrides(monkeypatch):
     assert exp.spec.overrides.early_stopping is True
     assert exp.config.training.epochs == 200  # override merged into the config
     assert exp.config.training.training_mode == "standard"
+
+
+def test_from_args_run_yaml_then_explicit_flags_win(monkeypatch):
+    monkeypatch.chdir(REPO)
+    args = argparse.Namespace(run_yaml="sagemaker/configs/focal/run.yaml", epochs=3)
+    exp = Experiment.from_args(args)
+    assert exp.config.training.epochs == 3  # flag beat the YAML's 200
+    assert exp.overrides.early_stopping is True  # YAML value kept
+    assert exp.overrides.early_stopping_patience == 20
+    assert exp.spec.config_training == "configs/training_config_dinov3_focal.yaml"
+
+
+def test_run_yaml_false_bool_override_is_applied(tmp_path, monkeypatch):
+    """A YAML ``false`` for a bool override survives ``--run-yaml`` (the argv round-trip
+    used to drop it for store_true flags)."""
+    monkeypatch.chdir(REPO)
+    run = _write(
+        tmp_path,
+        {"config": _config_block(overrides={"early-stopping": False, "persistent-workers": False})},
+    )
+    exp = Experiment.from_args(argparse.Namespace(run_yaml=str(run)))
+    assert exp.overrides.early_stopping is False
+    assert exp.overrides.persistent_workers is False
 
 
 def test_dataloader_timeout_can_be_configured_for_slow_s3_batches(monkeypatch):
