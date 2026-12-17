@@ -371,8 +371,44 @@ def test_fit_rejects_an_empty_validation_loader(monkeypatch, tmp_path, empty):
         )
 
 
+class _Unsized:
+    """A loader without a length, like a ``DataLoader`` over an ``IterableDataset``."""
+
+    def __init__(self, batches: _Batches):
+        self.batches = batches
+
+    def __iter__(self):
+        return iter(self.batches)
+
+    def __len__(self) -> int:
+        raise TypeError("object of type '_Unsized' has no len()")
+
+
+def test_fit_accepts_a_validation_loader_without_a_length(monkeypatch, tmp_path):
+    results = fit(
+        _meta(monkeypatch, iters=1, epochs=1, iters_val=1),
+        _evaluator(),
+        _batches(1, seed=1),
+        _Unsized(_batches(1, seed=2)),
+        checkpoint_dir=str(tmp_path),
+    )
+    assert sorted(results) == [0]
+
+
+def test_fit_runs_on_an_indexed_cpu_device(monkeypatch, tmp_path):
+    results = fit(
+        _meta(monkeypatch, iters=1, epochs=1, device="cpu:0"),
+        _evaluator(),
+        _batches(1, seed=1),
+        _batches(1, seed=2),
+        checkpoint_dir=str(tmp_path),
+    )
+    assert sorted(results) == [0]
+
+
 @pytest.mark.parametrize(
-    ("device", "expected"), [("cpu", 1), ("cuda", 1), ("cuda:0", [0]), ("cuda:1", [1])]
+    ("device", "expected"),
+    [("cpu", 1), ("cpu:0", 1), ("mps:0", 1), ("cuda", 1), ("cuda:0", [0]), ("cuda:1", [1])],
 )
 def test_trainer_devices_keeps_the_gpu_index(device, expected):
     """``devices=1`` would put the model on cuda:0 while MetaModel sends batches to cuda:1."""

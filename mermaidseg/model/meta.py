@@ -257,7 +257,7 @@ class MetaModel:
         self.model = model_cls(**model_kwargs)
 
         if model_checkpoint:
-            checkpoint = torch.load(model_checkpoint)
+            checkpoint = checkpoint_io.read_checkpoint(model_checkpoint)
             checkpoint_io.load_into(self.model, checkpoint)
 
         self.model = self.model.to(device)

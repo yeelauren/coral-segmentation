@@ -80,6 +80,40 @@ def test_load_into_roundtrip_slim_restores_head_and_flags_no_unexpected():
     assert not dst.encoder.weight.requires_grad  # frozen state from construction, not load
 
 
+def test_read_checkpoint_reads_a_logger_best_model_file(tmp_path):
+    """``best-model/model.pt`` pickles the run config and numpy metrics, which torch's
+    default ``weights_only=True`` refuses."""
+    import numpy as np
+
+    from mermaidseg.io import ConfigDict
+    from mermaidseg.model.checkpoint import read_checkpoint
+
+    src = _Tiny()
+    sd, excludes = slim_state_dict(src)
+    path = tmp_path / "model.pt"
+    torch.save(
+        {
+            "config": ConfigDict({"model": {"name": "Tiny"}}),
+            "model_state_dict": sd,
+            "metrics": {"miou": np.float64(0.5), "iou_per_class": np.array([0.1, 0.9])},
+            "excludes_frozen_params": excludes,
+        },
+        path,
+    )
+    checkpoint = read_checkpoint(str(path))
+    assert checkpoint["config"].model.name == "Tiny"
+    assert load_into(_Tiny(), checkpoint).unexpected_keys == []
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU to save from")
+def test_read_checkpoint_maps_gpu_tensors_to_the_cpu(tmp_path):
+    from mermaidseg.model.checkpoint import read_checkpoint
+
+    path = tmp_path / "gpu.pt"
+    torch.save({"model_state_dict": {"w": torch.ones(2, device="cuda")}}, path)
+    assert read_checkpoint(str(path))["model_state_dict"]["w"].device.type == "cpu"
+
+
 def test_load_into_bare_state_dict_is_strict():
     result = load_into(_Tiny(), _Tiny().state_dict())
     assert result.missing_keys == [] and result.unexpected_keys == []

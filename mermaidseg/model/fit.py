@@ -78,12 +78,13 @@ class _LoggingEarlyStopping(EarlyStopping):
 
 
 def trainer_devices(device: torch.device) -> int | list[int]:
-    """The Trainer's ``devices`` for ``device``: its index when it has one, else one device.
+    """The Trainer's ``devices`` for ``device``: a CUDA device's index, else one device.
 
     ``devices=1`` means the first device, so ``cuda:1`` needs ``[1]``; otherwise Lightning
     puts the model on ``cuda:0`` while ``MetaModel`` sends each batch to ``cuda:1``.
     """
-    return 1 if device.index is None else [device.index]
+    # Only CUDA takes an index list: Lightning 2.6.6's CPUAccelerator rejects one.
+    return [device.index] if device.type == "cuda" and device.index is not None else 1
 
 
 def fit(
@@ -157,7 +158,11 @@ def fit(
     for name, loader in zip(["combined", *val_loader_names], val_loaders, strict=True):
         # Lightning 2.6.6 skips validation without a message when a loader has no batches;
         # the run would then train to the end with no metrics, checkpoint or early stop.
-        if hasattr(loader, "__len__") and len(loader) == 0:
+        try:
+            batches = len(loader)
+        except TypeError:  # e.g. a DataLoader over an IterableDataset without a length
+            continue
+        if batches == 0:
             raise ValueError(
                 f"The {name} validation loader has no batches (fewer images than the batch "
                 "size with drop_last?)."

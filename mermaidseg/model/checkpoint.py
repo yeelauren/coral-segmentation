@@ -65,6 +65,17 @@ def normalize_state_dict_keys(state_dict: Mapping[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def read_checkpoint(path: str) -> Any:
+    """Read a checkpoint file for a warm start, onto the CPU.
+
+    ``map_location="cpu"`` so a file saved on a GPU loads on a machine without one (the
+    model is moved to its device afterwards). ``weights_only=False`` because the Logger's
+    ``best-model/model.pt`` pickles the run config and numpy metrics; a full unpickle can
+    run code, so only load checkpoints from your own runs.
+    """
+    return torch.load(path, map_location="cpu", weights_only=False)
+
+
 # Lightning writes this key into every checkpoint it saves.
 _LIGHTNING_VERSION_KEY = "pytorch-lightning_version"
 
