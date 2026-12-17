@@ -607,3 +607,64 @@ def test_lightning_engine_writes_best_pt_in_legacy_format(
     assert "validation_metrics" in payload["results"]["0"]
     assert set(payload["epoch_system_stats"]) == {"0", "1"}
     assert "train_loop_samples_per_sec" in payload["epoch_system_stats"]["0"]
+
+
+def test_early_stopping_is_on_by_default_and_can_be_switched_off():
+    parser = runner.build_parser()
+    defaults = parser.parse_args([])
+    assert (defaults.early_stopping, defaults.early_stopping_patience) == (True, 4)
+    assert defaults.early_stopping_min_delta == 0.0
+    assert parser.parse_args(["--no-early-stopping"]).early_stopping is False
+
+
+def test_hierarchy_override_reroutes_a_label_and_leaves_the_input_alone():
+    hierarchy = {"Tape": "Other", "Other": None, "Sand": "Bare substrate"}
+    patched = runner.apply_hierarchy_overrides(hierarchy, ["Tape = Transect tools"])
+    assert patched["tape"] == "transect tools"
+    assert patched["sand"] == "bare substrate"
+    assert hierarchy["Tape"] == "Other"
+
+
+@pytest.mark.parametrize("bad", ["tape", "=transect tools", "tape="])
+def test_hierarchy_override_rejects_a_malformed_item(bad):
+    with pytest.raises(ValueError, match="LABEL=PARENT"):
+        runner.apply_hierarchy_overrides({"tape": "other"}, [bad])
+
+
+def test_override_parent_without_an_output_is_added_once():
+    added = runner.classes_added_by_overrides(
+        ["tape=Transect tools", "quadrat = transect tools", "xeniidae=soft coral", "x=not a class"],
+        ["Transect tools", "Soft coral", "Sand"],
+        {"soft coral": 1, "sand": 2},
+    )
+    assert added == ["transect tools"]
+
+
+def test_hierarchy_override_needs_a_hierarchy():
+    with pytest.raises(ValueError, match="benthic_hierarchy"):
+        runner.apply_hierarchy_overrides(None, ["tape=transect tools"])
+
+
+def test_results_from_log_reads_finished_epochs_only(tmp_path):
+    log = tmp_path / "train.log"
+    log.write_text(
+        "INFO mermaidseg.model.callbacks: EPOCH: 0\n"
+        "INFO mermaidseg.model.callbacks: LOSS train 1.5\n"
+        "INFO mermaidseg.model.callbacks: TRAIN METRICS: accuracy=0.4 miou=0.2\n"
+        "  iou_per_class (2/3 non-zero, others 0): sand 0.5\n"
+        "INFO mermaidseg.model.callbacks: LOSS valid 1.7\n"
+        "INFO mermaidseg.model.callbacks: VALID METRICS: accuracy=0.3 miou=0.1 "
+        "ancestor_accuracy/hard coral=0.7 loss/classification=1.7\n"
+        "INFO mermaidseg.model.callbacks: EPOCH: 1\n"
+        "INFO mermaidseg.model.callbacks: LOSS train 1.2\n"
+    )
+    results = runner.results_from_log(log)
+    assert list(results) == [0]
+    assert results[0]["loss"] == {"train/loss": 1.5, "validation/loss": 1.7}
+    assert results[0]["train_metrics"] == {"accuracy": 0.4, "miou": 0.2}
+    assert results[0]["validation_metrics"] == {
+        "accuracy": 0.3,
+        "miou": 0.1,
+        "ancestor_accuracy/hard coral": 0.7,
+        "loss/classification": 1.7,
+    }
