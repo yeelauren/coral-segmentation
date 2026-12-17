@@ -201,6 +201,29 @@ def test_export_without_logger_writes_local_file(monkeypatch, tmp_path):
     assert os.listdir(_ckpt_dir(tmp_path)) == ["model_epoch0.ckpt"]
 
 
+def test_load_into_reads_a_training_ckpt(monkeypatch, tmp_path):
+    """``--model-checkpoint`` and the evaluation notebook load weights with ``load_into``;
+    it must accept the ``.ckpt`` training writes, not only ``best-model/model.pt``."""
+    meta = _meta(monkeypatch, iters=1)
+    _fit(
+        _module(meta, iters=1, epochs=1),
+        CheckpointExport(None, meta, checkpoint_dir=str(tmp_path)),
+        tmp_path,
+        iters=1,
+    )
+    path = os.path.join(_ckpt_dir(tmp_path), "model_epoch0.ckpt")
+    checkpoint = torch.load(path, weights_only=True)
+
+    fresh = _meta(monkeypatch, iters=1, seed=1).model
+    trained = {k: v.cpu() for k, v in meta.model.state_dict().items()}
+    head = [k for k in trained if not k.startswith("encoder.")]
+    assert any(not torch.equal(fresh.state_dict()[k], trained[k]) for k in head)
+    result = load_into(fresh, checkpoint)
+    assert result.unexpected_keys == []
+    assert all(k.startswith("encoder.") for k in result.missing_keys)  # frozen, left out
+    assert all(torch.equal(fresh.state_dict()[k], trained[k]) for k in head)
+
+
 def test_export_saves_full_state_without_the_default_info_line(monkeypatch, tmp_path, caplog):
     """``trainer.save_checkpoint`` without ``weights_only`` logs an INFO line per save
     (Lightning 2.6.6); passing ``weights_only=False`` keeps the same full state, quietly."""

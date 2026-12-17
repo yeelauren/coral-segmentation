@@ -65,11 +65,17 @@ def normalize_state_dict_keys(state_dict: Mapping[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+# Lightning writes this key into every checkpoint it saves.
+_LIGHTNING_VERSION_KEY = "pytorch-lightning_version"
+
+
 def load_into(model: torch.nn.Module, checkpoint: Any) -> Any:
     """Load a saved ``checkpoint`` into a freshly-constructed ``model``.
 
-    Accepts either a full checkpoint dict (with ``model_state_dict`` and optional
-    ``excludes_frozen_params``) or a bare state dict. Slimmed checkpoints load
+    Accepts a full checkpoint dict (with ``model_state_dict`` and optional
+    ``excludes_frozen_params``), a training ``.ckpt`` as ``CheckpointExport`` writes it (a
+    Lightning checkpoint: the model's weights are the ``model.`` entries of ``state_dict``;
+    the loss buffers there are ignored), or a bare state dict. Slimmed checkpoints load
     ``strict=False`` (the missing keys are the re-initialised frozen backbone);
     bare/legacy state dicts load ``strict=True`` to still catch real mismatches. Keys
     are normalised for PEFT nesting first. Returns torch's ``_IncompatibleKeys``
@@ -78,6 +84,14 @@ def load_into(model: torch.nn.Module, checkpoint: Any) -> Any:
     """
     if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
         state_dict = checkpoint["model_state_dict"]
+        strict = not checkpoint.get("excludes_frozen_params", False)
+    elif isinstance(checkpoint, dict) and _LIGHTNING_VERSION_KEY in checkpoint:
+        prefix = "model."  # SegmentationModule keeps the model as ``self.model``
+        state_dict = {
+            key[len(prefix) :]: value
+            for key, value in checkpoint["state_dict"].items()
+            if key.startswith(prefix)
+        }
         strict = not checkpoint.get("excludes_frozen_params", False)
     else:
         state_dict = checkpoint
