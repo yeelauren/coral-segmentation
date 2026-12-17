@@ -46,6 +46,7 @@ coralnet-resize = "mermaidseg.datasets.coralnet.preprocessing.resize:main"
 # Training + experiment tracking (mermaidseg/logger.py, mermaidseg/model/eval.py).
 # (pydantic — used by experiment.py / config_schema.py / training_mode.py — is a core dep above.)
 training = [
+    "lightning==2.6.6",
     "mlflow",
     "psutil",  # scripts/diagnostics/dataloader_rss_repro.py (host-RAM / worker USS diagnostics)
     "sagemaker-mlflow>=0.2.0",

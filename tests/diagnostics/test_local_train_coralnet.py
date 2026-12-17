@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import logging
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import requests
 import torch
 from torch import nn
 
@@ -451,3 +453,157 @@ def test_epoch_recorder_adds_sampler_window_and_step_peaks(tmp_path, monkeypatch
     rec.log({"train/time_taken": 2.0, "train/samples_per_sec": 4.0, "train/forward_sec": 1.0}, 0)
     assert rec.epochs[0]["swapout_mb_per_s"] == 2.0
     assert rec.epochs[0]["peak_mps_live_mb"] == 9.0
+
+
+def test_engine_flag_defaults_to_legacy():
+    assert runner.build_parser().parse_args([]).engine == "legacy"
+    assert runner.build_parser().parse_args(["--engine", "lightning"]).engine == "lightning"
+
+
+def test_run_tags_record_the_engine():
+    args = runner.build_parser().parse_args(["--engine", "lightning"])
+    setup = types.SimpleNamespace(
+        dataset_dict={("coralnet", "train"): [0], ("coralnet", "val"): [0]},
+        meta_model=types.SimpleNamespace(amp_device_type="cpu", use_amp=False, amp_dtype=None),
+    )
+    prov = {"git_sha": "abc", "git_branch": "b", "git_dirty": False}
+    assert runner.run_tags(args, setup, prov)["engine"] == "lightning"
+
+
+def test_local_run_recorder_matches_epoch_recorder(tmp_path, monkeypatch):
+    from mermaidseg.model.callbacks import EpochTiming
+
+    monkeypatch.setattr(runner, "system_stats", lambda device: {"swap_used_mb": 1.0})
+    live = iter([300e6, 300e6])
+    pool = iter([2e9, 2e9])
+    monkeypatch.setattr(runner.torch.mps, "current_allocated_memory", lambda: next(live))
+    monkeypatch.setattr(runner.torch.mps, "driver_allocated_memory", lambda: next(pool))
+    sampler = types.SimpleNamespace(window=lambda since: {"swapout_mb_per_s": 2.0})
+    timing = {
+        "train/data_loading_sec": 1.0,
+        "train/forward_sec": 2.0,
+        "train/backward_sec": 1.0,
+        "validation/time_taken": 3.0,
+        "train/time_taken": 10.0,
+        "train/samples_per_sec": 8.0,
+        "train/data_loading_pct": 10.0,
+    }
+    device = torch.device("mps")
+
+    def fake_logger(calls):
+        return types.SimpleNamespace(
+            log=lambda d, step: calls.append((step, d)),
+            save_model_checkpoint=lambda *a, **k: None,
+        )
+
+    legacy_calls: list = []
+    meta = types.SimpleNamespace(_optimizer_step=lambda loss: True, model=nn.Linear(2, 2))
+    legacy = runner.EpochRecorder(
+        device,
+        tmp_path / "legacy.best.pt",
+        mlflow_logger=fake_logger(legacy_calls),
+        sampler=sampler,
+        step_peaks=runner.StepMemoryPeaks(meta),
+    )
+    meta._optimizer_step("loss")
+    legacy.log(timing, step=0)
+
+    lightning_calls: list = []
+    recorder = runner.LocalRunRecorder(
+        device, tmp_path / "lightning.best.pt", logger=fake_logger(lightning_calls), sampler=sampler
+    )
+    epoch_timing = EpochTiming()
+    epoch_timing.last_epoch = dict(timing)
+    trainer = types.SimpleNamespace(callbacks=[epoch_timing], sanity_checking=False)
+    record = types.SimpleNamespace(epoch=0, is_best=False)
+    module = types.SimpleNamespace(
+        last_record=record, meta_model=types.SimpleNamespace(model=nn.Linear(2, 2))
+    )
+    recorder.setup(trainer, module, stage="fit")
+    recorder.on_before_backward(trainer, module, torch.tensor(1.0))
+    recorder.on_train_batch_end(trainer, module, None, None, 0)
+    recorder.on_validation_end(trainer, module)
+
+    assert recorder.epochs == legacy.epochs
+    assert recorder.epochs[0]["train_loop_samples_per_sec"] == 20.0
+    assert recorder.epochs[0]["peak_mps_live_mb"] == 300.0
+    # EpochRecorder also forwards train_model's metrics; the recorder logs system/* only
+    # (EpochReporter logs the metrics on this engine).
+    legacy_system = [(s, d) for s, d in legacy_calls if any(k.startswith("system/") for k in d)]
+    assert legacy_system and lightning_calls == legacy_system
+    # Not a new best: no weights written.
+    assert not (tmp_path / "lightning.best.pt").exists()
+
+
+def test_local_run_recorder_writes_best_pt_and_needs_epoch_timing(tmp_path, monkeypatch):
+    from mermaidseg.model.callbacks import EpochTiming
+
+    monkeypatch.setattr(runner, "system_stats", lambda device: {})
+    recorder = runner.LocalRunRecorder(torch.device("cpu"), tmp_path / "w.best.pt", None, None)
+    with pytest.raises(RuntimeError, match="EpochTiming"):
+        recorder.setup(types.SimpleNamespace(callbacks=[]), None, stage="fit")
+
+    timing = EpochTiming()
+    timing.last_epoch = {"train/time_taken": 2.0, "train/samples_per_sec": 4.0}
+    trainer = types.SimpleNamespace(callbacks=[timing], sanity_checking=False)
+    model = nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 2))
+    model[0].requires_grad_(False)
+    module = types.SimpleNamespace(
+        last_record=types.SimpleNamespace(epoch=3, is_best=True),
+        meta_model=types.SimpleNamespace(model=model),
+    )
+    recorder.setup(trainer, module, stage="fit")
+    recorder.on_validation_end(trainer, module)
+    saved = torch.load(tmp_path / "w.best.pt", weights_only=True)
+    assert saved["epoch"] == 3 and set(saved["state_dict"]) == {"1.weight", "1.bias"}
+    # No train-loop timing keys: loop throughput is NaN, as EpochRecorder reports it.
+    assert np.isnan(recorder.epochs[3]["train_loop_samples_per_sec"])
+
+
+@pytest.mark.smoke
+# On MPS the final eval also checks the model is back on the device after fit(), whose
+# Trainer teardown moves it to the CPU.
+@pytest.mark.parametrize("device", ["cpu", pytest.param("mps", marks=pytest.mark.mps)])
+def test_lightning_engine_writes_best_pt_in_legacy_format(
+    tmp_path, monkeypatch, mock_dinov3_encoder, device
+):
+    import mermaidseg.model.models
+    from mermaidseg.dataset_reconciliation import registry
+
+    def no_network(*args, **kwargs):
+        raise AssertionError(f"unexpected network call: {args[1:3]}")
+
+    monkeypatch.setattr(requests.sessions.Session, "request", no_network)
+    monkeypatch.setitem(registry._REMOTE_FETCHERS, "coralnet", lambda: {"7": "Sand"})
+    mock_dinov3_encoder(mermaidseg.model.models)
+
+    # Source 10 trains, source 20 is the val holdout; the cached hierarchy avoids the API.
+    train_root, val_root = tmp_path / "train", tmp_path / "val"
+    sizes = dict.fromkeys(range(1, 7), (32, 32))
+    _write_root(train_root, 10, [1, 2, 3, 4], colour=200, sizes=sizes)
+    _write_root(val_root, 20, [5, 6], colour=50, sizes=sizes)
+    (train_root / "benthic_hierarchy.json").write_text(json.dumps({"Sand": None}))
+    out = tmp_path / "runs"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["local_train_coralnet.py", "--root", str(train_root), str(val_root)]
+        + ["--val-mode", "source", "--val-sources", "20", "--min-image-side", "0"]
+        + ["--engine", "lightning", "--epochs", "2", "--iters-per-epoch", "2"]
+        + ["--val-iters", "1", "--batch-size", "2", "--device", device, "--no-mlflow"]
+        + ["--out", str(out)],
+    )
+
+    runner.main()
+
+    (best,) = out.glob("*.best.pt")
+    saved = torch.load(best, weights_only=True)
+    assert set(saved) == {"epoch", "state_dict"} and saved["state_dict"]
+    assert all(k.startswith("head.") for k in saved["state_dict"])
+    (results_json,) = out.glob("local-coralnet-*.json")
+    payload = json.loads(results_json.read_text())
+    assert payload["args"]["engine"] == "lightning"
+    assert set(payload["results"]) == {"0", "1"}
+    assert "validation_metrics" in payload["results"]["0"]
+    assert set(payload["epoch_system_stats"]) == {"0", "1"}
+    assert "train_loop_samples_per_sec" in payload["epoch_system_stats"]["0"]
