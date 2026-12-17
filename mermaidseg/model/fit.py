@@ -77,6 +77,15 @@ class _LegacyEarlyStopping(EarlyStopping):
             )
 
 
+def trainer_devices(device: torch.device) -> int | list[int]:
+    """The Trainer's ``devices`` for ``device``: its index when it has one, else one device.
+
+    ``devices=1`` means the first device, so ``cuda:1`` needs ``[1]``; otherwise Lightning
+    puts the model on ``cuda:0`` while ``MetaModel`` sends each batch to ``cuda:1``.
+    """
+    return 1 if device.index is None else [device.index]
+
+
 def fit(
     meta_model: MetaModel,
     evaluator: Evaluator,
@@ -125,8 +134,9 @@ def fit(
     Raises:
         TypeError: a loader is a list or tuple (of batches).
         ValueError: ``iterations_per_train_epoch`` or ``iterations_per_val_epoch`` is set
-            but not positive, the logger's ``checkpoint_dir`` differs from
-            ``checkpoint_dir``, or early stopping has a patience below 1.
+            but not positive, a validation loader has no batches, the logger's
+            ``checkpoint_dir`` differs from ``checkpoint_dir``, or early stopping has a
+            patience below 1.
     """
     # Pair names and loaders here, by name, so a caller can't mislabel per-dataset metrics.
     val_loader_names = sorted(dataset_val_loaders or {})
@@ -145,6 +155,14 @@ def fit(
             f"logger.checkpoint_dir={logger.checkpoint_dir!r} must equal "
             f"checkpoint_dir={checkpoint_dir!r}."
         )
+    for name, loader in zip(["combined", *val_loader_names], val_loaders, strict=True):
+        # Lightning 2.6.6 skips validation without a message when a loader has no batches;
+        # the run would then train to the end with no metrics, checkpoint or early stop.
+        if hasattr(loader, "__len__") and len(loader) == 0:
+            raise ValueError(
+                f"The {name} validation loader has no batches (fewer images than the batch "
+                "size with drop_last?)."
+            )
     if early_stopping and early_stopping_patience <= 0:
         raise ValueError("early_stopping_patience must be > 0 when early_stopping is enabled.")
 
@@ -200,7 +218,7 @@ def fit(
     device = torch.device(meta_model.device)
     trainer = L.Trainer(
         accelerator=device.type,
-        devices=1,
+        devices=trainer_devices(device),
         # MetaModel popped mixed_precision{,_dtype} from training_kwargs; use what it resolved.
         precision=trainer_precision(device, meta_model.use_amp, meta_model.amp_dtype),
         logger=False,

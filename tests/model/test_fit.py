@@ -27,7 +27,7 @@ from mermaidseg.io import ConfigDict
 from mermaidseg.model.callbacks import EpochReporter, EpochTiming, LoadFailureGuard
 from mermaidseg.model.checkpoint_export import CheckpointExport
 from mermaidseg.model.eval import Evaluator
-from mermaidseg.model.fit import fit
+from mermaidseg.model.fit import fit, trainer_devices
 from mermaidseg.model.meta import MetaModel
 from mermaidseg.model.train import train_model
 
@@ -319,6 +319,30 @@ def test_fit_rejects_zero_iterations(monkeypatch, tmp_path, field):
             _batches(1, seed=2),
             checkpoint_dir=str(tmp_path),
         )
+
+
+@pytest.mark.parametrize("empty", ["val", "dataset"])
+def test_fit_rejects_an_empty_validation_loader(monkeypatch, tmp_path, empty):
+    """Lightning skips validation without a word when a loader has no batches, so the run
+    would train to the end with no metrics, no checkpoint and empty results."""
+    meta = _meta(monkeypatch, iters=1, epochs=1, iters_val=None)
+    with pytest.raises(ValueError, match="has no batches"):
+        fit(
+            meta,
+            _evaluator(),
+            _batches(1, seed=1),
+            _batches(0 if empty == "val" else 1, seed=2),
+            dataset_val_loaders={"a": _batches(0 if empty == "dataset" else 1, seed=3)},
+            checkpoint_dir=str(tmp_path),
+        )
+
+
+@pytest.mark.parametrize(
+    ("device", "expected"), [("cpu", 1), ("cuda", 1), ("cuda:0", [0]), ("cuda:1", [1])]
+)
+def test_trainer_devices_keeps_the_gpu_index(device, expected):
+    """``devices=1`` would put the model on cuda:0 while MetaModel sends batches to cuda:1."""
+    assert trainer_devices(torch.device(device)) == expected
 
 
 _SILENCED = ("does not have many workers", "sampler has shuffling enabled")
