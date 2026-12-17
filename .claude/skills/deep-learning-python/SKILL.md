@@ -125,16 +125,28 @@ def test_gradient_flow():
 
 Use the project helpers rather than hand-rolled dicts:
 
-- **Save:** `Logger.save_model_checkpoint` writes `config`, `model_state_dict`, `optimizer_state_dict`,
-  `scheduler_state_dict`, `warmup_state`, `epoch`, `timestamp`, `metrics` and `excludes_frozen_params`
-  (frozen parameters are left out by default).
-- **Load weights:** `mermaidseg.model.checkpoint.load_into(model, checkpoint)` handles the
-  frozen-parameter exclusion and older layouts. `MetaModel` calls it for `--model-checkpoint`.
-- **Resume:** `mermaidseg.model.checkpoint.restore_training_state(model, optimizer, checkpoint,
-  scheduler=...)` restores model, optimizer, scheduler and returns the next epoch;
-  `MetaModel.load_warmup_state_dict(checkpoint.get("warmup_state"))` then restores LR-warmup
-  progress (without it, warmup would restart and scale the restored LR). `scripts/train.py` does both
-  automatically after a spot interruption.
+- **Save (training):** `fit()` (`mermaidseg/model/fit.py`) adds `CheckpointExport`
+  (`mermaidseg/model/checkpoint_export.py`), which writes a Lightning
+  `model_epoch<N>.ckpt` on a new best epoch or every `log_checkpoint` epochs. It holds Lightning's
+  resume state (`state_dict`, optimizer, callbacks, loops) plus what
+  `SegmentationModule.on_save_checkpoint` adds: `batches_seen`, `scheduler_state`, `warmup_state`,
+  `best_monitor` and `excludes_frozen_params` (frozen parameters are left out by default). With a
+  `Logger`, the file is uploaded to MLflow `checkpoints/`, and a best epoch also gets a lean
+  `best-model/model.pt` (`config`, `model_state_dict`, `epoch`, `timestamp`, `metrics`,
+  `excludes_frozen_params`).
+- **Save (by hand):** `Logger.save_model_checkpoint(meta_model, epoch, metrics)` without
+  `full_checkpoint_path` writes a plain dict: `config`, `model_state_dict`, `optimizer_state_dict`,
+  `scheduler_state_dict`, `warmup_state`, `epoch`, `timestamp`, `metrics` and
+  `excludes_frozen_params`. `fit()` does not use this form.
+- **Load weights:** `mermaidseg.model.checkpoint.load_into(model, checkpoint)` takes
+  `best-model/model.pt`, a plain-dict checkpoint or a training `.ckpt` (it reads the `model.` entries
+  of the Lightning `state_dict`), and handles the frozen-parameter exclusion and older layouts. `MetaModel` calls it for `--model-checkpoint`.
+- **Resume:** `fit(..., ckpt_path=<file>.ckpt)` resumes from a `.ckpt` that `CheckpointExport` wrote:
+  weights, optimizer, schedulers, LR-warmup progress, early-stopping patience and the epoch count
+  carry on. `scripts/train.py` does this automatically after a spot interruption (`_resume_ckpt`).
+  A checkpoint in the plain-dict form above can't be resumed by `fit()`; `scripts/train.py` logs a
+  warning and starts from epoch 0. `mermaidseg.model.checkpoint.restore_training_state` still
+  exists for the plain-dict form, but nothing in the training path calls it.
 
 A plain `model.load_state_dict(ckpt["model_state_dict"])` fails or silently misses weights when
 frozen parameters were excluded, which is why `load_into` exists.
@@ -180,7 +192,8 @@ os.environ["MERMAIDSEG_IMAGE_CACHE_DIR"] = str(Path.home() / ".cache" / "mermaid
 (default 300 s, override with `MERMAIDSEG_DATALOADER_TIMEOUT_SECONDS`, which must be > 0; `0` raises) so a stalled
 S3 response fails instead of blocking a worker indefinitely.
 
-**Diagnostic metrics** (logged per epoch by `train_model` in `mermaidseg/model/train.py`):
+**Diagnostic metrics** (measured per epoch by `EpochTiming` and logged by `EpochReporter`, both in
+`mermaidseg/model/callbacks.py`):
 - `train/data_loading_pct` — data loading as % of wall time (should stay stable across epochs)
 - `train/samples_per_sec` — throughput (should not degrade)
 - `train/time_taken` — epoch wall time
