@@ -140,6 +140,18 @@ def test_config_label_has_run_shape(tmp_path):
     )
 
 
+def test_run_that_stopped_early_is_kept_apart(tmp_path):
+    _write_run(tmp_path / "a.json", engine="legacy", tag=["parity=lin"], epochs=3)
+    stopped = tmp_path / "b.json"
+    _write_run(stopped, engine="lightning", tag=["parity=lin"], epochs=3)
+    payload = json.loads(stopped.read_text())
+    payload["results"].pop(max(payload["results"], key=int))
+    stopped.write_text(json.dumps(payload))
+    configs = set(parity.load_runs(tmp_path, "parity")["config"])
+    assert len(configs) == 2
+    assert any(c.endswith("trained=2") for c in configs)
+
+
 def test_runs_differing_only_in_epochs_are_not_pooled(tmp_path):
     for name, engine, epochs in [
         ("a", "legacy", 3),

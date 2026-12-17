@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import functools
 import json
 import logging
 import os
@@ -39,9 +40,10 @@ import subprocess
 import threading
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import mlflow
@@ -57,6 +59,18 @@ from mermaidseg.dataset_reconciliation import (
     attach_registry,
     prepare_splits_for_registry,
 )
+from mermaidseg.dataset_reconciliation.label_mapping import fetch_coralnet_to_mermaid
+from mermaidseg.dataset_reconciliation.label_states import (
+    NOT_BLEACHED_SUFFIX,
+    TRUE,
+    UNKNOWN,
+    binary_scores,
+    bleached_lookup,
+    class_name_map,
+    load_label_states,
+    tracked_not_bleached,
+)
+from mermaidseg.dataset_reconciliation.morphology import source_labels_to_morphology
 from mermaidseg.datasets.coralnet.coralnet_dataset import CoralNetDataset
 from mermaidseg.datasets.coralnet_local.coralnet_local_dataset import select_holdout_sources
 from mermaidseg.io import setup_config
@@ -115,6 +129,7 @@ class LocalCoralNetDataset(CoralNetDataset):
         image_holdout: tuple[str, float] | None = None,
         source_holdout: tuple[str, float] | None = None,
         min_image_side: int = 0,
+        not_bleached: Callable[[pd.DataFrame], np.ndarray] | None = None,
         **kwargs: Any,
     ) -> None:
         if image_holdout is not None and source_holdout is not None:
@@ -125,6 +140,7 @@ class LocalCoralNetDataset(CoralNetDataset):
         self.image_holdout = image_holdout
         self.source_holdout = source_holdout
         self.min_image_side = min_image_side
+        self.not_bleached = not_bleached
         self._source_root: dict[int, Path] = {}
         manifests = ", ".join(str(r / MANIFEST_NAME) for r in self.roots)
         super().__init__(annotations_path=manifests, **kwargs)
@@ -147,6 +163,11 @@ class LocalCoralNetDataset(CoralNetDataset):
 
     def load_annotations(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         df_annotations = self._load_all_roots()
+        if self.not_bleached is not None:
+            # Decided on every point on disk, before any split, so train and val agree on
+            # which sources record bleaching.
+            tracked = self.not_bleached(df_annotations)
+            df_annotations.loc[tracked, "source_label_name"] += NOT_BLEACHED_SUFFIX
         df_images = self._derive_df_images_from_annotations(df_annotations)
         if self.min_image_side:
             df_annotations, df_images = self._drop_small_images(df_annotations, df_images)
@@ -255,6 +276,7 @@ def build_split(
     max_images: int | None,
     seed: int,
     min_image_side: int = 0,
+    not_bleached: Callable[[pd.DataFrame], np.ndarray] | None = None,
 ) -> LocalCoralNetDataset:
     if val_mode == "images":
         split_kwargs: dict[str, Any] = {"image_holdout": (split, val_fraction)}
@@ -269,6 +291,7 @@ def build_split(
         max_images=max_images,
         seed=seed,
         min_image_side=min_image_side,
+        not_bleached=not_bleached,
         split=split,
         transform=transform,
         padding=padding,
@@ -475,6 +498,48 @@ def trainable_state_dict(model: torch.nn.Module) -> dict[str, torch.Tensor]:
     """Trained weights only (head, LoRA); the frozen backbone reloads from HF."""
     trainable = {name for name, p in model.named_parameters() if p.requires_grad}
     return {k: v.detach().cpu() for k, v in model.state_dict().items() if k in trainable}
+
+
+_LOG_METRICS = re.compile(r"(TRAIN|VALID) METRICS: (.*)")
+_LOG_LOSS = re.compile(r"LOSS (train|valid) ([-+.\de]+|nan)")
+
+
+def check_saved_weights(state: dict[str, torch.Tensor], model: torch.nn.Module) -> None:
+    """Stop unless ``state`` holds exactly the model's trainable tensors.
+
+    A trainable tensor missing from the file would keep its fresh initialisation and be scored
+    as if trained, e.g. the second head when plain-model weights meet a dual-head config.
+    """
+    trainable = set(trainable_state_dict(model))
+    missing, extra = sorted(trainable - set(state)), sorted(set(state) - trainable)
+    if missing or extra:
+        raise SystemExit(
+            f"--eval-only: weights do not match the model; missing {missing[:3]}, "
+            f"not in the model {extra[:3]}"
+        )
+
+
+def results_from_log(path: Path) -> dict[int, dict[str, dict[str, float]]]:
+    """Per-epoch scalar metrics of a run, read back from its log.
+
+    For ``--eval-only`` on a run stopped by hand, which never wrote its results JSON. Gives
+    the same layout as ``fit``/``train_model`` return, without the per-class lists and
+    timings the log does not hold. An epoch counts only once its validation line is there.
+    """
+    results: dict[int, dict[str, dict[str, float]]] = {}
+    current: dict[str, dict[str, float]] = {}
+    for line in path.read_text().splitlines():
+        if loss := _LOG_LOSS.search(line):
+            key = "train/loss" if loss[1] == "train" else "validation/loss"
+            current.setdefault("loss", {})[key] = float(loss[2])
+        elif metrics := _LOG_METRICS.search(line):
+            pairs = re.findall(r"([^\s=]+(?: [^\s=]+)*)=([-+.\de]+|nan)", metrics[2])
+            group = "train_metrics" if metrics[1] == "TRAIN" else "validation_metrics"
+            current[group] = {k: float(v) for k, v in pairs}
+            if metrics[1] == "VALID":
+                results[len(results)] = current
+                current = {}
+    return results
 
 
 class EpochRecorder:
@@ -790,6 +855,33 @@ def per_image_confusion(
     return torch.stack(rows).numpy()
 
 
+def bleached_scores(meta_model: MetaModel, loader: DataLoader) -> dict[str, Any] | None:
+    """Score the bleached output on the points whose state is known.
+
+    Returns ``None`` when the model has no second head. Each labelled pixel counts once.
+    """
+    meta_model.model.eval()
+    lookup = meta_model.source_to_morphology_lookup
+    probabilities, targets = [], []
+    with torch.no_grad():
+        for images, source_labels in loader:
+            source_labels = source_labels.long().to(meta_model.device)
+            with meta_model._autocast():
+                outputs = meta_model.model(images.to(meta_model.device).float())
+            logits = getattr(outputs, "morphology_logits", None)
+            if logits is None:
+                return None
+            state = source_labels_to_morphology(source_labels, lookup)[:, 0]
+            known = state > UNKNOWN
+            if logits.shape[-2:] != state.shape[-2:]:
+                logits = torch.nn.functional.interpolate(
+                    logits.float(), size=state.shape[-2:], mode="bilinear", align_corners=False
+                )
+            probabilities.append(torch.sigmoid(logits[:, 0].float())[known].cpu().numpy())
+            targets.append((state[known] == TRUE).cpu().numpy())
+    return binary_scores(np.concatenate(probabilities), np.concatenate(targets))
+
+
 def confusion_matrix(
     meta_model: MetaModel, loader: DataLoader, num_classes: int, ignore_index: int = 0
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -967,6 +1059,43 @@ def group_report(
     return report
 
 
+def apply_hierarchy_overrides(
+    hierarchy: dict[str, str | None] | None, overrides: list[str]
+) -> dict[str, str | None]:
+    """Return a lowercase copy of ``hierarchy`` with each ``label=parent`` override applied.
+
+    Roll-up then sends ``label`` (and its descendants) to ``parent`` or the nearest class above
+    it. ``parent`` need not be in the hierarchy: a class name outside it works too.
+    """
+    if hierarchy is None:
+        raise ValueError("--hierarchy-override needs a benthic_hierarchy.json under a --root")
+    patched = {k.lower(): (v.lower() if v else None) for k, v in hierarchy.items()}
+    for item in overrides:
+        label, sep, parent = (part.strip().lower() for part in item.partition("="))
+        if not sep or not label or not parent:
+            raise ValueError(f"--hierarchy-override expects LABEL=PARENT, got {item!r}")
+        patched[label] = parent
+        logging.info("Hierarchy override: %s -> %s", label, parent)
+    for item in overrides:
+        label = item.partition("=")[0].strip().lower()
+        seen, node = {label}, patched.get(label)
+        while node is not None:
+            if node in seen:
+                raise ValueError(f"--hierarchy-override {item!r} makes a loop through {node!r}")
+            seen.add(node)
+            node = patched.get(node)
+    return patched
+
+
+def classes_added_by_overrides(
+    overrides: list[str], class_subset: list[str], existing: dict[str, int]
+) -> list[str]:
+    """Override parents that are configured classes but have no output in the registry yet."""
+    subset = {name.lower() for name in class_subset}
+    parents = {item.partition("=")[2].strip().lower() for item in overrides}
+    return sorted(p for p in parents if p in subset and p not in existing)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1038,6 +1167,50 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["legacy", "lightning"],
         default="legacy",
         help="training loop: legacy train_model or the Lightning fit()",
+    )
+    ap.add_argument(
+        "--early-stopping",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="stop when validation mIoU has not improved for --early-stopping-patience epochs",
+    )
+    ap.add_argument("--early-stopping-patience", type=int, default=4)
+    ap.add_argument(
+        "--early-stopping-min-delta",
+        type=float,
+        default=0.0,
+        help="smallest validation mIoU gain that counts as an improvement",
+    )
+    ap.add_argument(
+        "--label-states",
+        type=Path,
+        default=None,
+        help="CSV of CoralNet labels that name a taxon and a state (coralnet_id, taxon, "
+        "bleached): the taxon becomes the class target and, with a dual-head model, bleached "
+        "is trained as a separate yes/no output",
+    )
+    ap.add_argument(
+        "--hierarchy-override",
+        action="append",
+        default=[],
+        metavar="LABEL=PARENT",
+        help="give a label a different parent before roll-up, e.g. 'tape=transect tools'; "
+        "repeat for several",
+    )
+    ap.add_argument(
+        "--eval-only",
+        type=Path,
+        default=None,
+        metavar="WEIGHTS",
+        help="skip training: load a run's .best.pt / .final.pt and run only the final check on "
+        "all val images (for a run that was stopped by hand). Use the stopped run's other "
+        "arguments unchanged so data and classes are built the same way",
+    )
+    ap.add_argument(
+        "--train-log",
+        type=Path,
+        default=None,
+        help="--eval-only: the stopped run's log; its per-epoch metrics go into the results JSON",
     )
     ap.add_argument("--out", type=Path, default=Path("data/local_runs"))
     ap.add_argument(
@@ -1111,6 +1284,27 @@ def prepare_run(args: argparse.Namespace, device: torch.device) -> RunSetup:
         "train": (cfg.data["coralnet"]["train"]["transform"], args.max_train_images),
         "val": (cfg.data["coralnet"]["val"]["transform"], args.max_val_images),
     }
+    caches = [r / "benthic_hierarchy.json" for r in as_roots(args.root)]
+    hierarchy_cache = next((c for c in caches if c.exists()), None)
+    hierarchy = json.loads(hierarchy_cache.read_text()) if hierarchy_cache else None
+    if args.hierarchy_override:
+        hierarchy = apply_hierarchy_overrides(hierarchy, args.hierarchy_override)
+
+    states = base_names = not_bleached = None
+    if args.label_states:
+        if hierarchy is None:
+            raise ValueError("--label-states needs a benthic_hierarchy.json under a --root")
+        states = load_label_states(args.label_states)
+        base_names = fetch_coralnet_to_mermaid()
+        lowered = {k.lower(): (v.lower() if v else None) for k, v in hierarchy.items()}
+        taxon_by_id = {int(k): v.lower() for k, v in class_name_map(base_names, states, []).items()}
+
+        # A partial of a module-level function, so the dataset still pickles for workers
+        # started by spawn.
+        not_bleached = functools.partial(
+            tracked_not_bleached, taxon_by_id=taxon_by_id, hierarchy=lowered, states=states
+        )
+
     dataset_dict = {
         ("coralnet", split): build_split(
             args.root,
@@ -1123,6 +1317,7 @@ def prepare_run(args: argparse.Namespace, device: torch.device) -> RunSetup:
             max_images,
             args.seed,
             args.min_image_side,
+            not_bleached,
         )
         for split, (transform, max_images) in splits.items()
     }
@@ -1141,17 +1336,34 @@ def prepare_run(args: argparse.Namespace, device: torch.device) -> RunSetup:
     if len(overlap):
         raise RuntimeError(f"{len(overlap)} images are in both train and val")
 
-    caches = [r / "benthic_hierarchy.json" for r in as_roots(args.root)]
-    hierarchy_cache = next((c for c in caches if c.exists()), None)
-    hierarchy = json.loads(hierarchy_cache.read_text()) if hierarchy_cache else None
     _, registry_datasets = prepare_splits_for_registry(dataset_dict)
-    registry = SourceLabelRegistry(
-        registry_datasets,
-        target_label_subset=cfg.training.class_subset,
-        label_roll_up=cfg.training.get("label_roll_up", False),
-        benthic_hierarchy=hierarchy,
-        compute_concepts=False,
-    ).to(device)
+
+    name_maps = None
+    if states is not None:
+        source_names = sorted({n for ds in registry_datasets for n in ds.source_name2id})
+        name_maps = {"coralnet": class_name_map(base_names, states, source_names)}
+
+    def build_registry(target_labels: list[str] | None = None) -> SourceLabelRegistry:
+        return SourceLabelRegistry(
+            registry_datasets,
+            target_labels=target_labels,
+            source_to_target_name_maps=name_maps,
+            target_label_subset=cfg.training.class_subset,
+            label_roll_up=cfg.training.get("label_roll_up", False),
+            benthic_hierarchy=hierarchy,
+            compute_concepts=False,
+        )
+
+    registry = build_registry()
+    # A configured class no label maps to by name gets no output of its own, so an override
+    # pointing at one would send its points to background. Add such classes and build again.
+    added = classes_added_by_overrides(
+        args.hierarchy_override, cfg.training.class_subset, registry.target_label2id
+    )
+    if added:
+        logging.info("Classes added because an override points at them: %s", added)
+        registry = build_registry(sorted([*registry.target_label2id, *added]))
+    registry = registry.to(device)
     attach_registry(registry, dataset_dict.values())
     source_to_target = registry.source_to_target.cpu().numpy()
     # Point counts per target id (after mapping + roll-up), so per-class metrics can be read
@@ -1163,6 +1375,22 @@ def prepare_run(args: argparse.Namespace, device: torch.device) -> RunSetup:
         )
         for (_, split), ds in dataset_dict.items()
     }
+
+    source_to_bleached = None
+    if states is not None:
+        source_to_bleached = bleached_lookup(registry.global_id2source, states)
+        for (_, split), ds in dataset_dict.items():
+            counts = np.bincount(
+                source_to_bleached[ds._ann_label_id + ds.global_offset, 0].long().numpy(),
+                minlength=3,
+            )
+            logging.info(
+                "%s bleached state: %d bleached, %d not bleached, %d not tracked",
+                split,
+                counts[TRUE],
+                counts[1],
+                counts[UNKNOWN],
+            )
 
     id2label = {0: "ignore", **registry.target_id2label}
     loss_cfg = cfg.training.loss
@@ -1201,6 +1429,7 @@ def prepare_run(args: argparse.Namespace, device: torch.device) -> RunSetup:
         training_kwargs=cfg.training.copy(),
         source_to_target_lookup=registry.source_to_target,
         source_to_concepts_lookup=None,
+        source_to_morphology_lookup=source_to_bleached,
         concept_matrix=None,
         conceptid2labelid=None,
         concept_value2id=None,
@@ -1284,8 +1513,21 @@ def main() -> None:
         if mlflow_logger is not None:
             mlflow.set_tags({f"memory.at_start.{k}": str(v) for k, v in baseline.items()})
         best_path = weights_stem.with_suffix(".best.pt")
+        stopping = {
+            "early_stopping": args.early_stopping,
+            "early_stopping_patience": args.early_stopping_patience,
+            "early_stopping_min_delta": args.early_stopping_min_delta,
+        }
         with MemorySampler() as sampler:
-            if args.engine == "lightning":
+            if args.eval_only is not None:
+                saved = torch.load(args.eval_only, map_location="cpu")
+                check_saved_weights(saved["state_dict"], meta_model.model)
+                meta_model.model.load_state_dict(saved["state_dict"], strict=False)
+                logging.info("Loaded epoch %d weights from %s", saved["epoch"], args.eval_only)
+                results = results_from_log(args.train_log) if args.train_log else {}
+                recorder = SimpleNamespace(epochs={})
+                start = time.time()
+            elif args.engine == "lightning":
                 recorder = LocalRunRecorder(
                     device, best_path=best_path, logger=mlflow_logger, sampler=sampler
                 )
@@ -1300,6 +1542,7 @@ def main() -> None:
                     callbacks=[recorder],
                     log_checkpoint=None,
                     checkpoint_dir=str(args.out),
+                    **stopping,
                 )
             else:
                 recorder = EpochRecorder(
@@ -1316,6 +1559,7 @@ def main() -> None:
                     train_loader=train_loader,
                     val_loader=val_loader,
                     logger=recorder,
+                    **stopping,
                 )
         for epoch, stats in recorder.epochs.items():
             logging.info(
@@ -1323,11 +1567,14 @@ def main() -> None:
                 epoch,
                 ", ".join(f"{k}={v:.1f}" for k, v in stats.items()),
             )
-        logging.info("Training finished in %.1f min", (time.time() - start) / 60)
-        torch.save(
-            {"epoch": args.epochs - 1, "state_dict": trainable_state_dict(meta_model.model)},
-            weights_stem.with_suffix(".final.pt"),
-        )
+        if args.eval_only is None:
+            logging.info("Training finished in %.1f min", (time.time() - start) / 60)
+            # Early stopping can end the run before args.epochs.
+            last_epoch = max((int(e) for e in results), default=args.epochs - 1)
+            torch.save(
+                {"epoch": last_epoch, "state_dict": trainable_state_dict(meta_model.model)},
+                weights_stem.with_suffix(".final.pt"),
+            )
 
         # Final check on ALL val images (the per-epoch check scores a fixed sample, for
         # comparability): confusion matrix, scored support, and a rare-class report.
@@ -1361,6 +1608,11 @@ def main() -> None:
             final_eval[name]["groups"] = group_report(
                 per_image, scored_points, target_names, paths, credit, seed=args.seed
             )
+            if name == "autocast" and meta_model.source_to_morphology_lookup is not None:
+                bleached = bleached_scores(meta_model, full_val_loader)
+                if bleached is not None:
+                    final_eval[name]["bleached"] = bleached
+                    logging.info("Final eval bleached: %s", bleached)
             for group, g in final_eval[name]["groups"].items():
                 if "/" not in group:
                     logging.info(
