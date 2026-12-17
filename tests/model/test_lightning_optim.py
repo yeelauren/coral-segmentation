@@ -1,5 +1,7 @@
-"""``SegmentationModule``'s optimizer, LR schedules, clipping and skipped steps, checked
-against the legacy ``train_model`` engine.
+"""``SegmentationModule``'s optimizer, LR schedules, clipping and skipped steps.
+
+The pinned LR sequences were recorded from the ``train_model`` loop this module replaced,
+just before that loop was removed.
 
 Runs offline on CPU with tiny stub models monkeypatched into ``mermaidseg.model.models``,
 the same pattern as ``test_lightning_module.py``. Each test builds its ``Trainer`` inline.
@@ -20,7 +22,6 @@ from mermaidseg.io import ConfigDict
 from mermaidseg.model.eval import Evaluator
 from mermaidseg.model.lightning_module import EpochRecord, SegmentationModule
 from mermaidseg.model.meta import MetaModel
-from mermaidseg.model.train import train_model
 
 NUM_CLASSES = 3
 SIZE = 8
@@ -77,23 +78,6 @@ class _Records(L.Callback):
 
     def on_validation_end(self, trainer, pl_module):
         self.records.append(pl_module.last_record)
-
-
-class _LegacyLogger:
-    """The parts of ``Logger`` that ``train_model`` touches; keeps the logged ``train/lr``."""
-
-    log_epochs = 1
-    log_checkpoint = None
-
-    def __init__(self):
-        self.lr: list[float] = []
-
-    def log(self, metrics: dict, step: int) -> None:
-        if "train/lr" in metrics:
-            self.lr.append(metrics["train/lr"])
-
-    def save_model_checkpoint(self, *args, **kwargs) -> None:
-        pass
 
 
 def _make_meta(
@@ -171,27 +155,10 @@ def _record_step_lrs(optimizer: torch.optim.Optimizer) -> list[float]:
     return lrs
 
 
-def _run_both(monkeypatch, scheduler: dict, *, iters: int, epochs: int, max_grad_norm=1.0):
-    """Train the same stub, seed and batches with ``train_model`` and with Lightning."""
+def _run(monkeypatch, scheduler: dict, *, iters: int, epochs: int, max_grad_norm=1.0):
+    """Train the stub under Lightning; return the model wrapper, the LR of every optimizer
+    step, the epoch records and the weights before training."""
     train, val = _batches(iters, seed=1), _batches(1, seed=2)
-
-    torch.manual_seed(0)
-    legacy = _make_meta(
-        monkeypatch,
-        iters=iters,
-        epochs=epochs,
-        scheduler=dict(scheduler),
-        max_grad_norm=max_grad_norm,
-    )
-    legacy_lrs = _record_step_lrs(legacy.optimizer)
-    legacy_logger = _LegacyLogger()
-    train_model(
-        legacy,
-        Evaluator(num_classes=NUM_CLASSES, device="cpu"),
-        _Batches(train),
-        _Batches(val),
-        logger=legacy_logger,
-    )
 
     torch.manual_seed(0)
     meta = _make_meta(
@@ -201,6 +168,7 @@ def _run_both(monkeypatch, scheduler: dict, *, iters: int, epochs: int, max_grad
         scheduler=dict(scheduler),
         max_grad_norm=max_grad_norm,
     )
+    before = [p.detach().clone() for p in meta.model.parameters()]
     lrs = _record_step_lrs(meta.optimizer)
     module = SegmentationModule(
         meta,
@@ -212,32 +180,30 @@ def _run_both(monkeypatch, scheduler: dict, *, iters: int, epochs: int, max_grad
     _trainer(iters=iters, callbacks=[records]).fit(
         module, train_dataloaders=_Batches(train), val_dataloaders=_Batches(val)
     )
-    return legacy, legacy_lrs, legacy_logger, meta, lrs, records
+    return meta, lrs, records, before
+
+
+# Base LR 0.01, 3 warmup steps, 2 steps per epoch, 4 epochs.
+_WARMUP_LRS = [0.0001, 0.0034, 0.0067, 0.01]
 
 
 @pytest.mark.parametrize("max_grad_norm", [0.05, None])
-def test_lr_sequence_matches_legacy_polynomial(monkeypatch, max_grad_norm):
+def test_lr_sequence_polynomial(monkeypatch, max_grad_norm):
     scheduler = {"type": "PolynomialLR", "total_iters": 4, "power": 1, "warmup_iters": 3}
-    legacy, legacy_lrs, legacy_logger, meta, lrs, records = _run_both(
+    meta, lrs, records, before = _run(
         monkeypatch, scheduler, iters=2, epochs=4, max_grad_norm=max_grad_norm
     )
 
-    assert len(lrs) == 2 * 4
-    assert lrs == pytest.approx(legacy_lrs)
     # Warmup rises over the first 3 steps; PolynomialLR then decays at our-epoch ends.
-    assert lrs[0] < lrs[1] < lrs[2]
-    assert len(set(lrs[3:])) > 1
-    # EpochRecord.lr is read after the epoch's scheduler step, as legacy logs train/lr.
-    assert [r.lr for r in records.records] == pytest.approx(legacy_logger.lr)
-    assert meta.optimizer.param_groups[0]["lr"] == pytest.approx(
-        legacy.optimizer.param_groups[0]["lr"]
-    )
-    # Same clipping (or none) and optimizer: same params.
-    for ours, theirs in zip(meta.model.parameters(), legacy.model.parameters(), strict=True):
-        assert torch.allclose(ours, theirs, atol=1e-6)
+    assert lrs == pytest.approx([*_WARMUP_LRS, 0.0075, 0.0075, 0.005, 0.005])
+    # EpochRecord.lr is read after the epoch's scheduler step.
+    assert [r.lr for r in records.records] == pytest.approx([0.0067, 0.0075, 0.005, 0.0025])
+    assert meta.optimizer.param_groups[0]["lr"] == pytest.approx(0.0025)
+    after = list(meta.model.parameters())
+    assert any(not torch.equal(a, b) for a, b in zip(after, before, strict=True))
 
 
-def test_lr_sequence_matches_legacy_plateau(monkeypatch):
+def test_lr_sequence_plateau(monkeypatch):
     # mode="min" on miou reduces whenever miou does not fall, so the LR moves at our-epoch
     # ends; stepping with the val loss instead of the monitored miou would not.
     scheduler = {
@@ -247,17 +213,11 @@ def test_lr_sequence_matches_legacy_plateau(monkeypatch):
         "patience": 0,
         "warmup_iters": 3,
     }
-    legacy, legacy_lrs, legacy_logger, meta, lrs, records = _run_both(
-        monkeypatch, scheduler, iters=2, epochs=4
-    )
+    meta, lrs, records, _ = _run(monkeypatch, scheduler, iters=2, epochs=4)
 
-    assert len(lrs) == 2 * 4
-    assert lrs == pytest.approx(legacy_lrs)
-    assert [r.lr for r in records.records] == pytest.approx(legacy_logger.lr)
-    assert min(r.lr for r in records.records) < max(r.lr for r in records.records)
-    assert meta.optimizer.param_groups[0]["lr"] == pytest.approx(
-        legacy.optimizer.param_groups[0]["lr"]
-    )
+    assert lrs == pytest.approx([*_WARMUP_LRS, 0.01, 0.01, 0.01, 0.01])
+    assert [r.lr for r in records.records] == pytest.approx([0.0067, 0.01, 0.01, 0.005])
+    assert meta.optimizer.param_groups[0]["lr"] == pytest.approx(0.005)
 
 
 def _optimizer_state(optimizer: torch.optim.Optimizer) -> list[dict[str, torch.Tensor]]:
