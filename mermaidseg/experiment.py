@@ -188,7 +188,7 @@ class Overrides(BaseModel):
         False, description="stop the SageMaker space after a clean training finish"
     )
     engine: Literal["legacy", "lightning"] = Field(
-        "legacy", description="training loop: legacy train_model or the Lightning fit()"
+        "lightning", description="training loop: the Lightning fit() or legacy train_model"
     )
     device: Literal["auto", "cuda", "mps", "cpu"] = Field(
         "auto", description="compute device; auto picks cuda, then mps, then cpu"

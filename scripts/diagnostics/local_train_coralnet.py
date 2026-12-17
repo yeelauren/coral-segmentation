@@ -2,8 +2,8 @@
 """Train on the downloaded CoralNet subset through the real dataset/registry pipeline.
 
 Data goes through ``CoralNetDataset`` -> ``prepare_splits_for_registry`` -> ``SourceLabelRegistry``
--> ``attach_registry``; training runs ``train_model`` (``--engine legacy``, the default) or the
-Lightning ``fit`` (``--engine lightning``). Images and annotations come from local subset dirs
+-> ``attach_registry``; training runs the Lightning ``fit`` (``--engine lightning``, the default) or
+``train_model`` (``--engine legacy``). Images and annotations come from local subset dirs
 (``--root``, default ``data/coralnet_local_subset``; pass several, e.g. the subset and
 ``data/coralnet_local_topup``, to train on them together) instead of S3, so it needs no AWS
 credentials. The label mapping and benthic hierarchy come from the public
@@ -1036,8 +1036,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--engine",
         choices=["legacy", "lightning"],
-        default="legacy",
-        help="training loop: legacy train_model or the Lightning fit()",
+        default="lightning",
+        help="training loop: the Lightning fit() or legacy train_model",
     )
     ap.add_argument("--out", type=Path, default=Path("data/local_runs"))
     ap.add_argument(

@@ -527,10 +527,10 @@ def test_cli_bool_flags_accept_both_forms():
 
 def test_overrides_engine_and_device_defaults():
     o = Overrides()
-    assert (o.engine, o.device) == ("legacy", "auto")
-    ns = _parser().parse_args(["--engine", "lightning", "--device", "cpu"])
+    assert (o.engine, o.device) == ("lightning", "auto")
+    ns = _parser().parse_args(["--engine", "legacy", "--device", "cpu"])
     o = Overrides.from_namespace(ns)
-    assert (o.engine, o.device) == ("lightning", "cpu")
+    assert (o.engine, o.device) == ("legacy", "cpu")
     for bad in (["--engine", "keras"], ["--device", "tpu"]):
         with pytest.raises(SystemExit):
             _parser().parse_args(bad)

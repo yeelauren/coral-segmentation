@@ -455,9 +455,9 @@ def test_epoch_recorder_adds_sampler_window_and_step_peaks(tmp_path, monkeypatch
     assert rec.epochs[0]["peak_mps_live_mb"] == 9.0
 
 
-def test_engine_flag_defaults_to_legacy():
-    assert runner.build_parser().parse_args([]).engine == "legacy"
-    assert runner.build_parser().parse_args(["--engine", "lightning"]).engine == "lightning"
+def test_engine_flag_defaults_to_lightning():
+    assert runner.build_parser().parse_args([]).engine == "lightning"
+    assert runner.build_parser().parse_args(["--engine", "legacy"]).engine == "legacy"
 
 
 def test_run_tags_record_the_engine():
