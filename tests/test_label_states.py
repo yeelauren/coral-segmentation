@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pickle
+from functools import partial
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -66,6 +69,44 @@ def test_load_label_states_normalises_and_rejects_bad_tables(tmp_path, states):
         load_label_states(short)
 
 
+def test_load_label_states_reads_flag_spellings_and_rejects_others(tmp_path):
+    path = tmp_path / "flags.csv"
+    path.write_text("coralnet_id,taxon,bleached\n1,porites,1\n2,porites,Yes\n3,porites,false\n")
+    assert load_label_states(path)["bleached"].tolist() == [True, True, False]
+    path.write_text("coralnet_id,taxon,bleached\n1,porites,maybe\n")
+    with pytest.raises(ValueError, match="not true/false"):
+        load_label_states(path)
+    path.write_text("coralnet_id,taxon,bleached\n1,,true\n")
+    with pytest.raises(ValueError, match="without a taxon"):
+        load_label_states(path)
+
+
+def test_generic_bleached_label_covers_only_its_own_root(states):
+    # Source 4 records bleaching for soft coral only (label 12, in the table as soft coral).
+    table = pd.concat(
+        [states, pd.DataFrame({"coralnet_id": [12], "taxon": ["soft coral"], "bleached": [True]})]
+    )
+    taxon = {**TAXON, 12: "soft coral"}
+    annotations = pd.DataFrame({"source_id": [4, 4, 4], "coralnet_id": [12, 4, 1]})
+    tracked = tracked_not_bleached(annotations, taxon, HIERARCHY, table)
+    assert tracked.tolist() == [False, True, False]
+
+
+def test_bleached_attribute_missing_from_the_table_is_never_not_bleached(states):
+    hierarchy = {**HIERARCHY, "bleached coral": "hard coral"}
+    taxon = {**TAXON, 13: "bleached coral"}
+    annotations = pd.DataFrame({"source_id": [2, 2, 2], "coralnet_id": [11, 13, 1]})
+    tracked = tracked_not_bleached(annotations, taxon, hierarchy, states)
+    assert tracked.tolist() == [False, False, True]
+
+
+def test_tagger_partial_pickles_for_spawned_workers(states):
+    tagger = partial(tracked_not_bleached, taxon_by_id=TAXON, hierarchy=HIERARCHY, states=states)
+    restored = pickle.loads(pickle.dumps(tagger))
+    annotations = pd.DataFrame({"source_id": [2, 2], "coralnet_id": [11, 1]})
+    assert restored(annotations).tolist() == [False, True]
+
+
 def test_not_bleached_needs_a_source_that_records_it_for_that_genus(states):
     annotations = pd.DataFrame(
         {
@@ -82,9 +123,9 @@ def test_not_bleached_needs_a_source_that_records_it_for_that_genus(states):
         False,  # Porites in that source: not recorded
         False,  # sand is not a coral
         False,  # bleached itself
-        True,  # generic bleached label covers every coral of the source
+        True,  # generic bleached hard coral label covers every hard coral of the source
         True,
-        True,  # soft coral too
+        False,  # but not its soft corals
         False,  # unmapped label
         False,  # source records no bleaching
         False,

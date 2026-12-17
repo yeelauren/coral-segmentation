@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import functools
 import json
 import logging
 import os
@@ -501,6 +502,21 @@ def trainable_state_dict(model: torch.nn.Module) -> dict[str, torch.Tensor]:
 
 _LOG_METRICS = re.compile(r"(TRAIN|VALID) METRICS: (.*)")
 _LOG_LOSS = re.compile(r"LOSS (train|valid) ([-+.\de]+|nan)")
+
+
+def check_saved_weights(state: dict[str, torch.Tensor], model: torch.nn.Module) -> None:
+    """Stop unless ``state`` holds exactly the model's trainable tensors.
+
+    A trainable tensor missing from the file would keep its fresh initialisation and be scored
+    as if trained, e.g. the second head when plain-model weights meet a dual-head config.
+    """
+    trainable = set(trainable_state_dict(model))
+    missing, extra = sorted(trainable - set(state)), sorted(set(state) - trainable)
+    if missing or extra:
+        raise SystemExit(
+            f"--eval-only: weights do not match the model; missing {missing[:3]}, "
+            f"not in the model {extra[:3]}"
+        )
 
 
 def results_from_log(path: Path) -> dict[int, dict[str, dict[str, float]]]:
@@ -1060,6 +1076,14 @@ def apply_hierarchy_overrides(
             raise ValueError(f"--hierarchy-override expects LABEL=PARENT, got {item!r}")
         patched[label] = parent
         logging.info("Hierarchy override: %s -> %s", label, parent)
+    for item in overrides:
+        label = item.partition("=")[0].strip().lower()
+        seen, node = {label}, patched.get(label)
+        while node is not None:
+            if node in seen:
+                raise ValueError(f"--hierarchy-override {item!r} makes a loop through {node!r}")
+            seen.add(node)
+            node = patched.get(node)
     return patched
 
 
@@ -1275,8 +1299,11 @@ def prepare_run(args: argparse.Namespace, device: torch.device) -> RunSetup:
         lowered = {k.lower(): (v.lower() if v else None) for k, v in hierarchy.items()}
         taxon_by_id = {int(k): v.lower() for k, v in class_name_map(base_names, states, []).items()}
 
-        def not_bleached(annotations: pd.DataFrame) -> np.ndarray:
-            return tracked_not_bleached(annotations, taxon_by_id, lowered, states)
+        # A partial of a module-level function, so the dataset still pickles for workers
+        # started by spawn.
+        not_bleached = functools.partial(
+            tracked_not_bleached, taxon_by_id=taxon_by_id, hierarchy=lowered, states=states
+        )
 
     dataset_dict = {
         ("coralnet", split): build_split(
@@ -1494,9 +1521,8 @@ def main() -> None:
         with MemorySampler() as sampler:
             if args.eval_only is not None:
                 saved = torch.load(args.eval_only, map_location="cpu")
-                unknown = meta_model.model.load_state_dict(saved["state_dict"], strict=False)
-                if unknown.unexpected_keys:
-                    raise SystemExit(f"--eval-only: unknown weights {unknown.unexpected_keys[:5]}")
+                check_saved_weights(saved["state_dict"], meta_model.model)
+                meta_model.model.load_state_dict(saved["state_dict"], strict=False)
                 logging.info("Loaded epoch %d weights from %s", saved["epoch"], args.eval_only)
                 results = results_from_log(args.train_log) if args.train_log else {}
                 recorder = SimpleNamespace(epochs={})

@@ -640,6 +640,24 @@ def test_override_parent_without_an_output_is_added_once():
     assert added == ["transect tools"]
 
 
+@pytest.mark.parametrize("item", ["tape=tape", "other=tape"])
+def test_hierarchy_override_rejects_a_loop(item):
+    with pytest.raises(ValueError, match="loop"):
+        runner.apply_hierarchy_overrides({"tape": "other", "other": None}, [item])
+
+
+def test_check_saved_weights_requires_exactly_the_trainable_tensors():
+    model = torch.nn.Sequential(torch.nn.Linear(2, 2), torch.nn.Linear(2, 1))
+    for parameter in model[0].parameters():
+        parameter.requires_grad = False
+    full = runner.trainable_state_dict(model)
+    runner.check_saved_weights(full, model)
+    with pytest.raises(SystemExit, match="missing"):
+        runner.check_saved_weights({"1.weight": full["1.weight"]}, model)
+    with pytest.raises(SystemExit, match="not in the model"):
+        runner.check_saved_weights({**full, "0.weight": model[0].weight}, model)
+
+
 def test_hierarchy_override_needs_a_hierarchy():
     with pytest.raises(ValueError, match="benthic_hierarchy"):
         runner.apply_hierarchy_overrides(None, ["tape=transect tools"])

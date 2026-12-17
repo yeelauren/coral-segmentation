@@ -55,7 +55,7 @@ def _tag_value(tags: Sequence[str], key: str) -> str | None:
     return None
 
 
-def _config_label(args: dict) -> str:
+def _config_label(args: dict, trained_epochs: int | None = None) -> str:
     """The config files plus the run shape, so runs of different lengths aren't pooled.
 
     A run written before one of these args existed shows ``None`` for it.
@@ -65,6 +65,9 @@ def _config_label(args: dict) -> str:
         f"epochs={args.get('epochs')} iters={args.get('iters_per_epoch')} "
         f"batch={args.get('batch_size')}"
     )
+    # A run that stopped early is not comparable with one that trained every epoch.
+    if trained_epochs is not None and trained_epochs != args.get("epochs"):
+        shape += f" trained={trained_epochs}"
     return f"{configs} {shape}"
 
 
@@ -80,7 +83,7 @@ def _run_row(payload: dict, group: str) -> dict | None:
     return {
         "engine": args.get("engine") or "legacy",
         "group": group,
-        "config": _config_label(args),
+        "config": _config_label(args, len(epochs)),
         "seed": args["seed"] if train_seed is None else train_seed,
         "final_miou": final.get("miou", math.nan),
         "final_accuracy": final.get("accuracy", math.nan),

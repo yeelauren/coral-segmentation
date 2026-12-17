@@ -27,6 +27,12 @@ NOT_BLEACHED_SUFFIX = "|nb"
 CORAL_ROOTS = frozenset({"hard coral", "soft coral"})
 STATE_COLUMNS = ("coralnet_id", "taxon", "bleached")
 
+# MERMAID attributes that are themselves a bleached state. A label mapped to one of these but
+# absent from the table is bleached with an unknown taxon: never "not bleached".
+BLEACHED_ATTRIBUTES = frozenset({"bleached coral", "bleached soft coral"})
+_TRUE_TOKENS = frozenset({"true", "1", "yes"})
+_FALSE_TOKENS = frozenset({"false", "0", "no"})
+
 # Encoding shared with the morphology head: 0 = unknown, 1 = false, 2 = true.
 UNKNOWN, FALSE, TRUE = 0, 1, 2
 
@@ -39,10 +45,16 @@ def load_label_states(path: str | Path) -> pd.DataFrame:
         raise ValueError(f"{path} is missing columns {missing}")
     if states["coralnet_id"].duplicated().any():
         raise ValueError(f"{path} lists a coralnet_id more than once")
+    if states["taxon"].isna().any() or states["taxon"].astype(str).str.strip().eq("").any():
+        raise ValueError(f"{path} has a row without a taxon")
+    flags = states["bleached"].astype(str).str.strip().str.lower()
+    unreadable = sorted(set(flags) - _TRUE_TOKENS - _FALSE_TOKENS)
+    if unreadable:
+        raise ValueError(f"{path} has bleached values that are not true/false: {unreadable}")
     states = states.assign(
         coralnet_id=states["coralnet_id"].astype(int),
-        taxon=states["taxon"].str.strip().str.lower(),
-        bleached=states["bleached"].astype(str).str.strip().str.lower().eq("true"),
+        taxon=states["taxon"].astype(str).str.strip().str.lower(),
+        bleached=flags.isin(_TRUE_TOKENS),
     )
     return states[list(STATE_COLUMNS)]
 
@@ -72,9 +84,11 @@ def tracked_not_bleached(
     """Mark the coral points that can be trusted as not bleached.
 
     A coral point with a label outside the bleached set counts as not bleached when its source
-    has, anywhere in ``annotations``, a bleached label with no genus (taxon "hard coral" or
-    "soft coral") or a bleached label of the point's own genus. A source that only ever labels
-    bleached Pocillopora says nothing about its Porites.
+    has, anywhere in ``annotations``, a bleached label with no genus for the point's own root
+    category (taxon "hard coral" or "soft coral") or a bleached label of the point's own genus.
+    A source that only ever labels bleached Pocillopora says nothing about its Porites, and one
+    that only labels bleached soft coral says nothing about its hard corals. A label whose
+    taxon is itself a bleached attribute (:data:`BLEACHED_ATTRIBUTES`) is never not bleached.
 
     Args:
         annotations: ``source_id`` and ``coralnet_id`` per point; pass every point on disk, before
@@ -90,22 +104,28 @@ def tracked_not_bleached(
     label_ids = annotations["coralnet_id"].astype(int)
     taxon = label_ids.map(taxon_by_id)
     roots = {t: root_category(t, hierarchy) for t in taxon.dropna().unique()}
-    is_coral = taxon.map(roots).isin(CORAL_ROOTS).to_numpy()
-    is_bleached = label_ids.isin(bleached_ids).to_numpy()
+    root = taxon.map(roots)
+    is_coral = root.isin(CORAL_ROOTS).to_numpy()
+    is_bleached = (label_ids.isin(bleached_ids) | taxon.isin(BLEACHED_ATTRIBUTES)).to_numpy()
     genus = taxon.fillna("").map(lambda t: _genus(t) if t else "")
     sources = annotations["source_id"].astype(int)
 
     bleached = pd.DataFrame(
         {"source": sources[is_bleached], "taxon": taxon[is_bleached], "genus": genus[is_bleached]}
     )
-    generic_sources = set(bleached.loc[bleached["taxon"].isin(CORAL_ROOTS), "source"])
+    generic = bleached[bleached["taxon"].isin(CORAL_ROOTS)]
+    generic_pairs = set(zip(generic["source"], generic["taxon"], strict=True))
     genus_pairs = set(zip(bleached["source"], bleached["genus"], strict=True))
-    same_genus = np.fromiter(
-        ((s, g) in genus_pairs for s, g in zip(sources, genus, strict=True)),
-        dtype=bool,
-        count=len(annotations),
-    )
-    return is_coral & ~is_bleached & (sources.isin(generic_sources).to_numpy() | same_genus)
+
+    def in_pairs(pairs: set[tuple[int, str]], values: pd.Series) -> np.ndarray:
+        return np.fromiter(
+            ((s, v) in pairs for s, v in zip(sources, values, strict=True)),
+            dtype=bool,
+            count=len(annotations),
+        )
+
+    recorded = in_pairs(generic_pairs, root) | in_pairs(genus_pairs, genus)
+    return is_coral & ~is_bleached & recorded
 
 
 def class_name_map(
