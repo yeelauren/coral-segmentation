@@ -22,14 +22,12 @@ from torch.utils.data import DataLoader, TensorDataset
 
 import mermaidseg.model.lightning_module as lightning_module
 import mermaidseg.model.models as models_mod
-import mermaidseg.model.train as train_mod
 from mermaidseg.io import ConfigDict
 from mermaidseg.model.callbacks import EpochReporter, EpochTiming, LoadFailureGuard
 from mermaidseg.model.checkpoint_export import CheckpointExport
 from mermaidseg.model.eval import Evaluator
-from mermaidseg.model.fit import fit
+from mermaidseg.model.fit import fit, trainer_devices
 from mermaidseg.model.meta import MetaModel
-from mermaidseg.model.train import train_model
 
 NUM_CLASSES = 3
 SIZE = 8
@@ -307,7 +305,7 @@ def test_fit_rejects_a_list_of_batches_as_a_loader(monkeypatch, tmp_path, where)
 
 @pytest.mark.parametrize("field", ["iters", "iters_val"])
 def test_fit_rejects_zero_iterations(monkeypatch, tmp_path, field):
-    """0 iterations is an error, as in legacy _run_epoch, not "the whole loader"."""
+    """0 iterations is an error, not "the whole loader"."""
     kwargs = {"iters": 1, "iters_val": 1, field: 0}
     meta = _meta(monkeypatch, epochs=1, **kwargs)
     role = "train" if field == "iters" else "val"
@@ -319,6 +317,102 @@ def test_fit_rejects_zero_iterations(monkeypatch, tmp_path, field):
             _batches(1, seed=2),
             checkpoint_dir=str(tmp_path),
         )
+
+
+def test_fit_rejects_an_unknown_metric_of_interest(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="Unsupported metric_of_interest"):
+        fit(
+            _meta(monkeypatch, iters=1, epochs=1),
+            _evaluator(),
+            _batches(1, seed=1),
+            _batches(1, seed=2),
+            metric_of_interest="precision",
+            checkpoint_dir=str(tmp_path),
+        )
+
+
+@pytest.mark.parametrize(
+    ("metric", "values", "best_epochs"),
+    [("miou", [0.7, 0.6, 0.8], [0, 2]), ("loss", [1.0, 0.8, 0.9], [0, 1])],
+)
+def test_fit_saves_on_improvement_in_the_metric_direction(
+    monkeypatch, tmp_path, metric, values, best_epochs
+):
+    """miou is maximised and loss minimised; with ``log_checkpoint=None`` only a new best
+    epoch is saved."""
+    _metric_sequence(monkeypatch, values)
+    logger = _RecordingLogger(str(tmp_path))
+    fit(
+        _meta(monkeypatch, iters=1, epochs=len(values)),
+        _evaluator(),
+        _batches(1, seed=1),
+        _batches(1, seed=2),
+        logger=logger,
+        metric_of_interest=metric,
+        log_checkpoint=None,
+        checkpoint_dir=str(tmp_path),
+    )
+    assert logger.saves == best_epochs
+
+
+@pytest.mark.parametrize("empty", ["val", "dataset"])
+def test_fit_rejects_an_empty_validation_loader(monkeypatch, tmp_path, empty):
+    """Lightning skips validation without a word when a loader has no batches, so the run
+    would train to the end with no metrics, no checkpoint and empty results."""
+    meta = _meta(monkeypatch, iters=1, epochs=1, iters_val=None)
+    with pytest.raises(ValueError, match="has no batches"):
+        fit(
+            meta,
+            _evaluator(),
+            _batches(1, seed=1),
+            _batches(0 if empty == "val" else 1, seed=2),
+            dataset_val_loaders={"a": _batches(0 if empty == "dataset" else 1, seed=3)},
+            checkpoint_dir=str(tmp_path),
+        )
+
+
+class _Unsized:
+    """A loader without a length, like a ``DataLoader`` over an ``IterableDataset``."""
+
+    def __init__(self, batches: _Batches):
+        self.batches = batches
+
+    def __iter__(self):
+        return iter(self.batches)
+
+    def __len__(self) -> int:
+        raise TypeError("object of type '_Unsized' has no len()")
+
+
+def test_fit_accepts_a_validation_loader_without_a_length(monkeypatch, tmp_path):
+    results = fit(
+        _meta(monkeypatch, iters=1, epochs=1, iters_val=1),
+        _evaluator(),
+        _batches(1, seed=1),
+        _Unsized(_batches(1, seed=2)),
+        checkpoint_dir=str(tmp_path),
+    )
+    assert sorted(results) == [0]
+
+
+def test_fit_runs_on_an_indexed_cpu_device(monkeypatch, tmp_path):
+    results = fit(
+        _meta(monkeypatch, iters=1, epochs=1, device="cpu:0"),
+        _evaluator(),
+        _batches(1, seed=1),
+        _batches(1, seed=2),
+        checkpoint_dir=str(tmp_path),
+    )
+    assert sorted(results) == [0]
+
+
+@pytest.mark.parametrize(
+    ("device", "expected"),
+    [("cpu", 1), ("cpu:0", 1), ("mps:0", 1), ("cuda", 1), ("cuda:0", [0]), ("cuda:1", [1])],
+)
+def test_trainer_devices_keeps_the_gpu_index(device, expected):
+    """``devices=1`` would put the model on cuda:0 while MetaModel sends batches to cuda:1."""
+    assert trainer_devices(torch.device(device)) == expected
 
 
 _SILENCED = ("does not have many workers", "sampler has shuffling enabled")
@@ -459,65 +553,43 @@ def test_short_val_loader(monkeypatch, tmp_path):
 _STOP_MESSAGE = "Early stopping triggered"
 
 
-def _legacy_and_fit_stops(monkeypatch, tmp_path, caplog, values: list[float], *, patience: int):
-    """Train with the monitored metric taking ``values`` per epoch, under legacy
-    ``train_model`` and under ``fit``; return each one's epochs and early-stopping lines."""
+def _fit_stops(monkeypatch, tmp_path, caplog, values: list[float], *, patience: int):
+    """Train with the monitored metric taking ``values`` per epoch; return the epochs that
+    ran and the early-stopping log lines."""
     iters, epochs = 1, len(values)
-    train, val = _batches(iters, seed=1), _batches(1, seed=2)
     caplog.set_level(logging.INFO)
-
-    def stop_lines() -> list[str]:
-        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith(_STOP_MESSAGE)]
-        caplog.clear()
-        return lines
-
-    legacy_values = iter(values)
-    monkeypatch.setattr(train_mod, "extract_metric_value", lambda *a, **k: next(legacy_values))
-    legacy = train_model(
-        _meta(monkeypatch, iters=iters, epochs=epochs),
-        _evaluator(),
-        train,
-        val,
-        early_stopping=True,
-        early_stopping_patience=patience,
-    )
-    legacy_lines = stop_lines()
-
     _metric_sequence(monkeypatch, values)
     results = fit(
         _meta(monkeypatch, iters=iters, epochs=epochs),
         _evaluator(),
-        train,
-        val,
+        _batches(iters, seed=1),
+        _batches(1, seed=2),
         early_stopping=True,
         early_stopping_patience=patience,
         checkpoint_dir=str(tmp_path),
     )
-    return (sorted(legacy), legacy_lines), (sorted(results), stop_lines())
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith(_STOP_MESSAGE)]
+    return sorted(results), lines
 
 
 def test_early_stopping_stops_on_patience(monkeypatch, tmp_path, caplog):
-    legacy, ours = _legacy_and_fit_stops(monkeypatch, tmp_path, caplog, [0.5] * 6, patience=2)
+    ran, lines = _fit_stops(monkeypatch, tmp_path, caplog, [0.5] * 6, patience=2)
 
     # Epoch 0 sets the best; epochs 1 and 2 don't improve, so training stops after epoch 2.
-    assert ours[0] == [0, 1, 2]
-    assert ours[0] == legacy[0]
-    # Legacy's INFO line, once, when the stopper ends the run.
-    assert ours[1] == ["Early stopping triggered: no 'miou' improvement for 2 epoch(s)."]
-    assert ours[1] == legacy[1]
+    assert ran == [0, 1, 2]
+    # One INFO line, when the stopper ends the run.
+    assert lines == ["Early stopping triggered: no 'miou' improvement for 2 epoch(s)."]
 
 
 def test_early_stopping_counts_nan_as_no_improvement(monkeypatch, tmp_path, caplog):
     """A NaN monitor value (e.g. ``metric_of_interest="loss"`` on an all-``ignore_index``
-    val batch) is one epoch without improvement, as in legacy, not an immediate stop."""
+    val batch) is one epoch without improvement, not an immediate stop."""
     values = [0.5, float("nan"), 0.6, 0.6, 0.6, 0.6, 0.6, 0.6]
-    legacy, ours = _legacy_and_fit_stops(monkeypatch, tmp_path, caplog, values, patience=2)
+    ran, lines = _fit_stops(monkeypatch, tmp_path, caplog, values, patience=2)
 
     # Epoch 1 (NaN) counts 1, epoch 2 improves and resets, epochs 3 and 4 exhaust patience.
-    assert ours[0] == [0, 1, 2, 3, 4]
-    assert ours[0] == legacy[0]
-    assert ours[1] == legacy[1]
-    assert len(ours[1]) == 1
+    assert ran == [0, 1, 2, 3, 4]
+    assert lines == ["Early stopping triggered: no 'miou' improvement for 2 epoch(s)."]
 
 
 def test_early_stopping_rejects_non_positive_patience(monkeypatch, tmp_path):

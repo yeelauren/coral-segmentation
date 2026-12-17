@@ -31,7 +31,7 @@ You are a specialized agent for MLOps and experiment management in the mermaid-d
 ## Critical Patterns (ALWAYS FOLLOW)
 
 - **Validate before launch** — `make sm-validate SM_RUN_CONFIG=<run.yaml>` (offline), then `make sm-dry-run`. There is no `scripts/validate_config.py`.
-- **Checkpoints** — `Logger.save_model_checkpoint` writes `<checkpoint_dir>/model_checkpoints/<run_name>/model_epoch<N>` and uploads it to MLflow under `checkpoints/`. Keep `run-name` unique per run, or later runs overwrite earlier files.
+- **Checkpoints** — `CheckpointExport` writes `<checkpoint_dir>/model_checkpoints/<run_name>/model_epoch<N>.ckpt` and `Logger.save_model_checkpoint` uploads it to MLflow under `checkpoints/`. Keep `run-name` unique per run, or later runs overwrite earlier files.
 - **Resume vs fork** — Spot interruptions resume automatically (`MERMAIDSEG_RUN_ID` reattaches the MLflow run and restores the latest checkpoint). Any hyperparameter change is a new run YAML and a new `run-name`. `--model-checkpoint` is a warm start (weights only), not a resume.
 - **Logger integration** — Always use the project `Logger` class for metrics. Never use bare `print()` or dict writes for results.
 - **SageMaker job names** — Set `job.name_prefix` (e.g. `mermaidseg-issue-129-baseline`); the launcher appends `-YYYYMMDDTHHMMSSZ`. Don't build job names by hand.

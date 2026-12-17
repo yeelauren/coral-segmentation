@@ -1,5 +1,5 @@
-"""``LoadFailureGuard``, ``EpochTiming`` and ``EpochReporter``: ``train_model``'s
-per-epoch load-failure check, timing and MLflow reporting under Lightning.
+"""``LoadFailureGuard``, ``EpochTiming`` and ``EpochReporter``: the per-epoch load-failure
+check, timing and MLflow reporting under Lightning.
 
 Runs offline on CPU with a tiny stub model; each test builds its ``Trainer`` inline.
 """
@@ -10,7 +10,6 @@ import time
 import types
 
 import lightning as L
-import numpy as np
 import pytest
 import torch
 from torch import nn
@@ -21,7 +20,6 @@ from mermaidseg.model.callbacks import EpochReporter, EpochTiming, LoadFailureGu
 from mermaidseg.model.eval import Evaluator
 from mermaidseg.model.lightning_module import SegmentationModule
 from mermaidseg.model.meta import MetaModel
-from mermaidseg.model.train import train_model
 
 NUM_CLASSES = 3
 SIZE = 8
@@ -181,18 +179,37 @@ def test_guard_disabled_with_none(monkeypatch):
 
 # --- EpochTiming and EpochReporter -------------------------------------------------------
 
-# Wall-clock keys: present in both engines, but their values differ run to run.
-_TIMING_KEYS = {
-    "train/data_loading_sec",
-    "train/forward_sec",
-    "train/backward_sec",
-    "train/time_taken",
-    "train/samples_per_sec",
-    "train/data_loading_pct",
-    "train/gpu_peak_memory_mb",
-    "train/total_training_sec",
-    "validation/time_taken",
-}
+
+# The log calls of one of our epochs, in order, with each call's keys in order. Recorded
+# from the ``train_model`` loop this reporter replaced, so dashboards keep their series.
+def _epoch_log_calls(names: list[str], *, last: bool) -> list[list[str]]:
+    def metrics(prefix: str) -> list[str]:
+        return [f"{prefix}/{k}" for k in ("accuracy", "miou", "miou_weighted")] + [
+            f"{prefix}/loss/classification"
+        ]
+
+    timing = [
+        "train/loss",
+        "train/data_loading_sec",
+        "train/forward_sec",
+        "train/backward_sec",
+        "validation/time_taken",
+        "validation/loss",
+        *(f"validation/{name}/loss" for name in names),
+        "train/time_taken",
+        "train/samples_per_sec",
+        "train/data_loading_pct",
+        # Logged only where CUDA is available (not on CI runners).
+        *(["train/gpu_peak_memory_mb"] if torch.cuda.is_available() else []),
+        *(["train/total_training_sec"] if last else []),
+    ]
+    return [
+        metrics("train"),
+        metrics("validation"),
+        *(metrics(f"validation/{name}") for name in names),
+        ["train/lr"],
+        timing,
+    ]
 
 
 class _Batches:
@@ -222,7 +239,7 @@ def _batches(n: int, *, seed: int) -> _Batches:
 
 
 class _RecordingLogger:
-    """The parts of ``Logger`` that ``train_model`` and ``EpochReporter`` touch; keeps
+    """The parts of ``Logger`` that ``EpochReporter`` touches; keeps
     every ``log`` call in order."""
 
     log_epochs = 1
@@ -278,22 +295,10 @@ def _fit_reporter(monkeypatch, *, iters, epochs, logger, scheduler, train, val, 
     return timing, reporter
 
 
-def test_reporter_keys_and_steps_match_legacy(monkeypatch):
+def test_reporter_log_calls_keys_and_steps(monkeypatch):
     iters, epochs = 2, 2
     train = _batches(iters, seed=1)
     combined, val_a, val_b = _batches(1, seed=2), _batches(1, seed=3), _batches(1, seed=4)
-
-    torch.manual_seed(0)
-    legacy = _reporting_meta(monkeypatch, iters=iters, epochs=epochs, scheduler=True)
-    legacy_logger = _RecordingLogger()
-    train_model(
-        legacy,
-        Evaluator(num_classes=NUM_CLASSES, device="cpu"),
-        train,
-        combined,
-        dataset_val_loaders={"b": val_b, "a": val_a},
-        logger=legacy_logger,
-    )
 
     logger = _RecordingLogger()
     _fit_reporter(
@@ -304,30 +309,17 @@ def test_reporter_keys_and_steps_match_legacy(monkeypatch):
         scheduler=True,
         train=train,
         val=[combined, val_b, val_a],
-        names=["b", "a"],  # unsorted: the reporter logs per-dataset metrics by name, as legacy
+        names=["b", "a"],  # unsorted: the reporter logs per-dataset metrics by name
     )
 
-    def pairs(calls):
-        return {(key, step) for step, metrics in calls for key in metrics}
-
-    assert pairs(logger.calls) == pairs(legacy_logger.calls)
-    # Same log calls, in the same order, each with the same keys in the same order.
-    assert [(s, list(m)) for s, m in logger.calls] == [(s, list(m)) for s, m in legacy_logger.calls]
-    assert ("train/lr", 1) in pairs(logger.calls)
-    assert ("validation/a/miou", 0) in pairs(logger.calls)
-    assert ("train/total_training_sec", epochs - 1) in pairs(logger.calls)
-    assert ("train/total_training_sec", 0) not in pairs(logger.calls)
-
-    compared = 0
-    for (_, ours), (_, theirs) in zip(logger.calls, legacy_logger.calls, strict=True):
-        for key, value in ours.items():
-            if key in _TIMING_KEYS:
-                continue
-            assert np.asarray(value) == pytest.approx(
-                np.asarray(theirs[key]), rel=1e-5, nan_ok=True
-            ), key
-            compared += 1
-    assert compared > 20
+    # Same log calls, in the same order, each with the same keys in the same order;
+    # train/total_training_sec only at the last configured epoch.
+    expected = [
+        (epoch, keys)
+        for epoch in range(epochs)
+        for keys in _epoch_log_calls(["a", "b"], last=epoch == epochs - 1)
+    ]
+    assert [(step, list(metrics)) for step, metrics in logger.calls] == expected
 
 
 def test_reporter_skips_lr_without_scheduler(monkeypatch):
@@ -395,7 +387,7 @@ def test_timing_fills_last_epoch(monkeypatch):
 
 
 def test_forward_sec_leaves_out_metric_bookkeeping(monkeypatch):
-    """Legacy ``train/forward_sec`` covers forward and loss only; the running-loss
+    """``train/forward_sec`` covers forward and loss only; the running-loss
     ``.item()`` and ``accumulate_metrics`` fall in no bucket. ``training_step`` runs them
     before backward, inside ``EpochTiming``'s forward window, so they must be taken out."""
     iters, sleep_sec = 2, 0.25

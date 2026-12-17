@@ -2,8 +2,7 @@
 """Train on the downloaded CoralNet subset through the real dataset/registry pipeline.
 
 Data goes through ``CoralNetDataset`` -> ``prepare_splits_for_registry`` -> ``SourceLabelRegistry``
--> ``attach_registry``; training runs ``train_model`` (``--engine legacy``, the default) or the
-Lightning ``fit`` (``--engine lightning``). Images and annotations come from local subset dirs
+-> ``attach_registry``; training runs the Lightning ``fit``. Images and annotations come from local subset dirs
 (``--root``, default ``data/coralnet_local_subset``; pass several, e.g. the subset and
 ``data/coralnet_local_topup``, to train on them together) instead of S3, so it needs no AWS
 credentials. The label mapping and benthic hierarchy come from the public
@@ -84,7 +83,6 @@ from mermaidseg.model.hierarchy_loss import (
     build_level_remaps,
 )
 from mermaidseg.model.meta import MetaModel
-from mermaidseg.model.train import train_model
 
 DEFAULT_ROOT = Path("data/coralnet_local_subset")
 # Local runs go to their own MLflow experiment on a local server (`make mlflow-local`),
@@ -467,33 +465,6 @@ class MemorySampler:
         return stats
 
 
-class StepMemoryPeaks:
-    """Per-step MPS memory peaks, read in the training thread around each optimizer step.
-
-    Wraps this run's ``meta_model._optimizer_step`` (one call per training batch). On
-    entry the forward graph is alive, so live tensor memory is near its pre-backward
-    peak; after the step, the driver pool shows what MPS holds including its cache.
-    """
-
-    def __init__(self, meta_model: MetaModel) -> None:
-        self.live_mb = self.pool_mb = 0.0
-        step = meta_model._optimizer_step
-
-        def measured_step(loss: torch.Tensor) -> bool:
-            self.live_mb = max(self.live_mb, torch.mps.current_allocated_memory() / 1e6)
-            applied = step(loss)
-            self.pool_mb = max(self.pool_mb, torch.mps.driver_allocated_memory() / 1e6)
-            return applied
-
-        meta_model._optimizer_step = measured_step
-
-    def take(self) -> dict[str, float]:
-        """Peaks since the last call, then reset."""
-        out = {"peak_mps_live_mb": self.live_mb, "peak_mps_pool_mb": self.pool_mb}
-        self.live_mb = self.pool_mb = 0.0
-        return out
-
-
 def trainable_state_dict(model: torch.nn.Module) -> dict[str, torch.Tensor]:
     """Trained weights only (head, LoRA); the frozen backbone reloads from HF."""
     trainable = {name for name, p in model.named_parameters() if p.requires_grad}
@@ -523,7 +494,7 @@ def results_from_log(path: Path) -> dict[int, dict[str, dict[str, float]]]:
     """Per-epoch scalar metrics of a run, read back from its log.
 
     For ``--eval-only`` on a run stopped by hand, which never wrote its results JSON. Gives
-    the same layout as ``fit``/``train_model`` return, without the per-class lists and
+    the same layout as ``fit`` returns, without the per-class lists and
     timings the log does not hold. An epoch counts only once its validation line is there.
     """
     results: dict[int, dict[str, dict[str, float]]] = {}
@@ -542,87 +513,19 @@ def results_from_log(path: Path) -> dict[int, dict[str, dict[str, float]]]:
     return results
 
 
-class EpochRecorder:
-    """Duck-typed ``train_model`` logger: per-epoch system stats and best-epoch weights.
-
-    ``train_model`` calls ``log`` with each epoch's metrics and timing dicts and
-    ``save_model_checkpoint`` when the metric of interest improves. With ``mlflow_logger``
-    (a :class:`mermaidseg.logger.Logger`) both calls are also forwarded to MLflow, under the
-    same metric names and checkpoint layout as SageMaker runs; per-epoch system stats are
-    logged as ``system/*``. ``train_model`` reads ``log_epochs`` / ``log_checkpoint`` from
-    this object, so no periodic (non-improvement) checkpoints are written.
-    """
-
-    log_epochs = 1
-    log_checkpoint = None
-
-    def __init__(
-        self,
-        device: torch.device,
-        best_path: Path,
-        mlflow_logger: Logger | None = None,
-        sampler: MemorySampler | None = None,
-        step_peaks: StepMemoryPeaks | None = None,
-    ) -> None:
-        self.device = device
-        self.best_path = best_path
-        self.mlflow_logger = mlflow_logger
-        self.sampler = sampler
-        self.step_peaks = step_peaks
-        self.epochs: dict[int, dict[str, float]] = {}
-        self._epoch_start = time.monotonic()
-
-    def log(self, log_dict: dict[str, Any], step: int) -> None:
-        if self.mlflow_logger is not None:
-            self.mlflow_logger.log(log_dict, step)
-        if "train/time_taken" not in log_dict:
-            return
-        loop_sec = sum(
-            log_dict.get(f"train/{k}_sec", 0.0) for k in ("data_loading", "forward", "backward")
-        )
-        samples = log_dict["train/samples_per_sec"] * log_dict["train/time_taken"]
-        self.epochs[step] = {
-            # Wall img/s (train/samples_per_sec) also counts validation and metric time.
-            "train_loop_samples_per_sec": samples / loop_sec if loop_sec else float("nan"),
-            **system_stats(self.device),
-        }
-        # Swap rates cover the whole epoch window (training and validation).
-        if self.sampler is not None:
-            self.epochs[step].update(self.sampler.window(self._epoch_start))
-        if self.step_peaks is not None:
-            self.epochs[step].update(self.step_peaks.take())
-        self._epoch_start = time.monotonic()
-        if self.mlflow_logger is not None:
-            self.mlflow_logger.log({f"system/{k}": v for k, v in self.epochs[step].items()}, step)
-
-    def save_model_checkpoint(
-        self, meta_model: MetaModel, epoch: int, metrics: Any, is_best: bool = True
-    ) -> None:
-        if is_best:
-            self.best_path.parent.mkdir(parents=True, exist_ok=True)
-            torch.save(
-                {"epoch": epoch, "state_dict": trainable_state_dict(meta_model.model)},
-                self.best_path,
-            )
-        if self.mlflow_logger is not None:
-            self.mlflow_logger.save_model_checkpoint(meta_model, epoch, metrics, is_best=is_best)
-
-
 class LocalRunRecorder(Callback):
-    """``EpochRecorder`` for the Lightning engine: per-epoch system stats and best-epoch
-    weights.
+    """Per-epoch system stats and best-epoch weights for a local run.
 
     ``fit()``'s ``EpochReporter`` logs the metrics and its ``CheckpointExport`` writes and
     uploads the checkpoints; this callback adds what the local runner records on top. After
     each of our epochs (``on_validation_end``, which runs after ``EpochTiming`` and
-    ``EpochReporter``) it fills ``epochs[epoch]`` with ``EpochRecorder``'s keys: the loop
-    throughput from ``EpochTiming.last_epoch``, ``system_stats``, the sampler window and, on
-    MPS, the step peaks. With ``logger`` it logs them as ``system/*`` at ``step=epoch``. On a
-    new best epoch it writes ``best_path`` as ``{"epoch", "state_dict"}`` (trainable weights).
+    ``EpochReporter``) it fills ``epochs[epoch]`` with the loop throughput from
+    ``EpochTiming.last_epoch``, ``system_stats``, the sampler window and, on MPS, the step
+    peaks. With ``logger`` it logs them as ``system/*`` at ``step=epoch``. On a new best
+    epoch it writes ``best_path`` as ``{"epoch", "state_dict"}`` (trainable weights).
 
-    The step peaks replace ``StepMemoryPeaks``' monkeypatch: the live peak is read in
-    ``on_before_backward`` (forward graph alive), the driver pool peak in
-    ``on_train_batch_end`` (after the optimizer step).
+    The MPS step peaks: the live peak is read in ``on_before_backward`` (forward graph
+    alive), the driver pool peak in ``on_train_batch_end`` (after the optimizer step).
     """
 
     def __init__(
@@ -714,7 +617,7 @@ def run_tags(args: argparse.Namespace, setup: RunSetup, provenance: dict[str, An
     tags = {
         "source": "local",
         "runner": "local_train_coralnet",
-        "engine": args.engine,
+        "engine": "lightning",  # constant; kept so runs filter alongside older ones
         "device": setup.meta_model.amp_device_type,
         "precision": str(setup.meta_model.amp_dtype).removeprefix("torch.")
         if setup.meta_model.use_amp
@@ -779,7 +682,7 @@ def local_mlflow_run(
         config=cfg_logger,
         meta_model=setup.meta_model,
         log_epochs=1,
-        log_checkpoint=1,  # unused: train_model reads EpochRecorder.log_checkpoint (None)
+        log_checkpoint=1,  # unused: fit() takes its own log_checkpoint
         checkpoint_dir=str(args.out),
         id2label=setup.id2label,
         save_local_checkpoints=False,  # the runner keeps its own .best.pt / .final.pt
@@ -1163,12 +1066,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="with AMP on, repeat the final check in fp32 on the same weights",
     )
     ap.add_argument(
-        "--engine",
-        choices=["legacy", "lightning"],
-        default="legacy",
-        help="training loop: legacy train_model or the Lightning fit()",
-    )
-    ap.add_argument(
         "--early-stopping",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -1527,12 +1424,12 @@ def main() -> None:
                 results = results_from_log(args.train_log) if args.train_log else {}
                 recorder = SimpleNamespace(epochs={})
                 start = time.time()
-            elif args.engine == "lightning":
+            else:
                 recorder = LocalRunRecorder(
                     device, best_path=best_path, logger=mlflow_logger, sampler=sampler
                 )
                 start = time.time()
-                # log_checkpoint=None: best-epoch checkpoints only, as with EpochRecorder.
+                # log_checkpoint=None: best-epoch checkpoints only.
                 results = fit(
                     meta_model,
                     evaluator,
@@ -1542,23 +1439,6 @@ def main() -> None:
                     callbacks=[recorder],
                     log_checkpoint=None,
                     checkpoint_dir=str(args.out),
-                    **stopping,
-                )
-            else:
-                recorder = EpochRecorder(
-                    device,
-                    best_path=best_path,
-                    mlflow_logger=mlflow_logger,
-                    sampler=sampler,
-                    step_peaks=StepMemoryPeaks(meta_model) if device.type == "mps" else None,
-                )
-                start = time.time()
-                results = train_model(
-                    meta_model=meta_model,
-                    evaluator=evaluator,
-                    train_loader=train_loader,
-                    val_loader=val_loader,
-                    logger=recorder,
                     **stopping,
                 )
         for epoch, stats in recorder.epochs.items():

@@ -1,9 +1,7 @@
-"""Lightning callbacks that carry ``train_model``'s per-epoch checks, timing and MLflow
-reporting over to ``SegmentationModule``.
+"""Lightning callbacks for ``SegmentationModule``: the per-epoch load-failure check, timing
+and MLflow reporting.
 
-The load-failure helpers, ``_log_metric_dict`` and ``format_metrics`` live here so the
-Lightning engine doesn't import ``mermaidseg.model.train``; ``train.py`` re-exports them
-until it is removed.
+The load-failure helpers, ``_log_metric_dict`` and ``format_metrics`` live here too.
 """
 
 from __future__ import annotations
@@ -137,7 +135,7 @@ def format_metrics(
 class LoadFailureGuard(L.Callback):
     """Fail fast when too many training items fail to load in one of our epochs.
 
-    Applies ``train_model``'s check (``_enforce_load_failure_rate``, same error text) once
+    Applies ``_enforce_load_failure_rate`` once
     per our epoch, before its validation: the rate is this epoch's new load failures over
     the items that reached the model plus those failures. ``max_rate=None`` disables it,
     and so does a train dataset that doesn't track failures.
@@ -165,7 +163,7 @@ class LoadFailureGuard(L.Callback):
 
 
 class EpochTiming(L.Callback):
-    """Per-epoch timing with ``train_model``'s keys, in ``last_epoch`` after each validation.
+    """Per-epoch timing, in ``last_epoch`` after each validation.
 
     - ``train/data_loading_sec``: the waits between one training batch's end and the next
       one's start, plus the wait for the run's first batch. The gap after a validation isn't
@@ -174,13 +172,13 @@ class EpochTiming(L.Callback):
     - ``train/forward_sec``: batch start to backward (forward and loss), or to batch end
       for a batch the module skipped before backward, minus the module's
       ``batch_bookkeeping_sec`` (the running-loss ``.item()`` and metric accumulation),
-      which legacy ``_run_epoch`` counts in no bucket.
+      which counts in no bucket.
     - ``train/backward_sec``: backward to batch end (backward, clipping, optimizer step).
     - ``train/time_taken``: the epoch's wall time including validation, from the end of the
       previous validation (or the start of training).
-    - ``train/samples_per_sec`` and ``train/data_loading_pct``: derived as in ``train_model``.
-    - ``validation/time_taken``: the combined validation loader (dataloader 0) only, as in
-      ``train_model``, which ran the per-dataset loaders afterwards.
+    - ``train/samples_per_sec`` and ``train/data_loading_pct``: derived from the keys above.
+    - ``validation/time_taken``: the combined validation loader (dataloader 0) only, not
+      the per-dataset loaders.
     - ``train/gpu_peak_memory_mb``: when CUDA is available; the peak is then reset.
 
     Every timestamp syncs CUDA or MPS first, so async kernels are counted where they run.
@@ -219,9 +217,9 @@ class EpochTiming(L.Callback):
     ) -> None:
         now = self._now()
         if self._batch_end is not None:
-            # Unlike legacy, this window also holds Lightning moving the batch to the
-            # device (legacy moves it after its data timer stops), so it runs slightly
-            # higher.
+            # This window also holds Lightning moving the batch to the device, so it runs
+            # slightly higher than the loader wait alone (and than MetaModel._run_epoch's
+            # figure, which stops its data timer before the move).
             self._data += now - self._batch_end
         self._batch_start = now
         self._backward_start = None
@@ -290,13 +288,13 @@ class EpochTiming(L.Callback):
 
 
 class EpochReporter(L.Callback):
-    """Log each of our epochs to MLflow exactly as ``train_model`` does.
+    """Log each of our epochs to MLflow.
 
-    In ``on_validation_end``, with ``step=record.epoch`` and in ``train_model``'s order:
+    In ``on_validation_end``, with ``step=record.epoch`` and in this order:
     ``train/*``, ``validation/*``, ``validation/{name}/*`` (by name), ``train/lr`` (only
     when the meta-model has a scheduler), then the losses and timing (``train/loss``, the
     ``EpochTiming`` keys, ``validation/loss``, ``validation/{name}/loss`` and, on the last
-    configured epoch, ``train/total_training_sec``). ``results`` holds what ``train_model``
+    configured epoch, ``train/total_training_sec``). ``results`` holds what ``fit()``
     returns, per epoch. ``logger=None`` logs nothing but still fills ``results``.
     """
 

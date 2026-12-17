@@ -1,9 +1,9 @@
-"""Readable metric log lines from mermaidseg.model.train.format_metrics."""
+"""Readable metric log lines from mermaidseg.model.callbacks.format_metrics."""
 
 import numpy as np
 import torch
 
-from mermaidseg.model.train import format_metrics
+from mermaidseg.model.callbacks import format_metrics
 
 
 def test_format_metrics_names_nonzero_classes_best_first():

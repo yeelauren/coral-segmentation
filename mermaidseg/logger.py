@@ -222,6 +222,18 @@ def _epoch_from_checkpoint_path(path: str) -> int:
     return int(digits) if digits else -1
 
 
+def _latest_checkpoint_path(paths: list[str]) -> str:
+    """The checkpoint artifact to resume from: the highest epoch among the ``.ckpt`` files.
+
+    ``fit()`` resumes only from a ``.ckpt``. A run that began on the removed ``train_model``
+    loop also holds extension-less checkpoints, which must not outrank the ``.ckpt`` files
+    written since, or every restart would start from epoch 0 again. Without any ``.ckpt``
+    the highest epoch of all is returned (the caller warns and starts fresh).
+    """
+    resumable = [p for p in paths if p.endswith(".ckpt")]
+    return max(resumable or paths, key=_epoch_from_checkpoint_path)
+
+
 def _find_run_by_resume_key(experiment_name: str, resume_key: str) -> str | None:
     """Return the run_id of a prior run tagged with ``resume_key`` in
     ``experiment_name``.
@@ -737,9 +749,9 @@ class Logger:
             artifacts = client.list_artifacts(self.mlflow_run_id, "checkpoints")
             if not artifacts:
                 return None
-            latest = max(artifacts, key=lambda a: _epoch_from_checkpoint_path(a.path))
+            latest = _latest_checkpoint_path([a.path for a in artifacts])
             return mlflow.artifacts.download_artifacts(
-                run_id=self.mlflow_run_id, artifact_path=latest.path
+                run_id=self.mlflow_run_id, artifact_path=latest
             )
         except _MLFLOW_LOG_ERRORS as e:
             logger.warning("Failed to download latest checkpoint from MLflow: %s", e)

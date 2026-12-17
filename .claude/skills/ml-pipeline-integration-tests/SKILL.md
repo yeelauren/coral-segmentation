@@ -21,7 +21,8 @@ Unit tests check one function. These check that the pieces fit: a new loss that 
 |---|---|---|
 | `tests/test_integration.py` | `integration` | `MetaModel` from a config, one train step (forward, loss, backward, step), weights actually change, one val step |
 | `tests/test_standard_pipeline_smoke.py` | `smoke` | `scripts/train.py:_run_training` wiring in standard mode (dry run): synthetic datasets patched into `DATASET_REGISTRY` and **`MetaModel` mocked**, so the real model, loss and optimizer aren't exercised here (`test_integration.py` covers those) |
-| `tests/model/test_train_model_integration.py` | — | the training loop with tiny models |
+| `tests/model/test_fit.py` | — (one `mps` test) | `fit()` (the training loop) with tiny models on CPU (one test on MPS): Trainer wiring, early stopping, resume |
+| `tests/test_train_script.py` | `smoke` (two of its tests) | `scripts/train.py` end to end offline: dry run, SIGTERM during `fit()`, which checkpoint a spot restart resumes from |
 | `tests/test_split_wiring.py`, `tests/test_experiment.py` | — | split-config wiring and `Experiment` assembly |
 
 Extend these before creating a new file.

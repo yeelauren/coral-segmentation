@@ -187,9 +187,6 @@ class Overrides(BaseModel):
     auto_shutdown: bool = Field(
         False, description="stop the SageMaker space after a clean training finish"
     )
-    engine: Literal["legacy", "lightning"] = Field(
-        "legacy", description="training loop: legacy train_model or the Lightning fit()"
-    )
     device: Literal["auto", "cuda", "mps", "cpu"] = Field(
         "auto", description="compute device; auto picks cuda, then mps, then cpu"
     )
@@ -537,6 +534,8 @@ class Experiment:
         id2label = {0: "ignore", **registry.target_id2label}
         benthic_hierarchy = getattr(registry, "benthic_hierarchy", None)
         model_kwargs = cfg.model.copy()
+        # --model-checkpoint: the file to warm-start from, not an argument of the model class.
+        model_checkpoint = model_kwargs.pop("checkpoint", None)
         source_to_morphology = None
         if model_kwargs.get("name") in ("LinearDualDINOv3", "LinearDualLoRADINOv3"):
             morph_names = list(model_kwargs.get("morphology_names") or DEFAULT_MORPHOLOGY_CHANNELS)
@@ -551,6 +550,7 @@ class Experiment:
             num_concepts=registry.num_concepts or None,
             device=self.device,
             model_kwargs=model_kwargs,
+            model_checkpoint=model_checkpoint,
             training_kwargs=cfg.training.copy(),
             source_to_target_lookup=registry.source_to_target,
             source_to_concepts_lookup=registry.source_to_concepts,

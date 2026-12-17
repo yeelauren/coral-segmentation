@@ -83,30 +83,6 @@ def test_trainable_state_dict_keeps_only_trained_weights():
     assert set(runner.trainable_state_dict(model)) == {"1.weight", "1.bias"}
 
 
-def test_epoch_recorder_logs_loop_throughput_and_saves_best(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner, "system_stats", lambda device: {"swap_used_mb": 1.0})
-    recorder = runner.EpochRecorder(torch.device("cpu"), best_path=tmp_path / "run.best.pt")
-    recorder.log({"train/lr": 1e-3}, step=0)
-    recorder.log(
-        {
-            "train/time_taken": 10.0,
-            "train/samples_per_sec": 8.0,
-            "train/data_loading_sec": 1.0,
-            "train/forward_sec": 2.0,
-            "train/backward_sec": 1.0,
-        },
-        step=0,
-    )
-    assert recorder.epochs == {0: {"train_loop_samples_per_sec": 20.0, "swap_used_mb": 1.0}}
-
-    meta = types.SimpleNamespace(model=nn.Linear(2, 2))
-    recorder.save_model_checkpoint(meta, 3, {}, is_best=False)
-    assert not recorder.best_path.exists()
-    recorder.save_model_checkpoint(meta, 3, {})
-    saved = torch.load(recorder.best_path, weights_only=True)
-    assert saved["epoch"] == 3 and set(saved["state_dict"]) == {"weight", "bias"}
-
-
 def test_git_provenance_reports_sha_and_dirty_flag(tmp_path):
     def git(*cmd):
         subprocess.run(
@@ -359,28 +335,6 @@ def test_run_tags_describe_data_split_and_code_and_user_tags_win():
     assert tags["mlflow.note.content"] == "first try"
 
 
-def test_epoch_recorder_forwards_metrics_system_stats_and_checkpoints(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner, "system_stats", lambda device: {"swap_used_mb": 1.0})
-    calls = []
-    fake = types.SimpleNamespace(
-        log=lambda d, step: calls.append(("log", step, sorted(d))),
-        save_model_checkpoint=lambda m, e, metrics, is_best: calls.append(("ckpt", e, is_best)),
-    )
-    rec = runner.EpochRecorder("cpu", tmp_path / "w.best.pt", mlflow_logger=fake)
-    rec.log({"train/miou": 0.1}, step=0)
-    timing = {"train/time_taken": 2.0, "train/samples_per_sec": 4.0, "train/forward_sec": 1.0}
-    rec.log(timing, step=0)
-    meta = types.SimpleNamespace(model=nn.Linear(2, 2))
-    rec.save_model_checkpoint(meta, 0, {"miou": 0.1}, is_best=True)
-    assert calls == [
-        ("log", 0, ["train/miou"]),
-        ("log", 0, sorted(timing)),
-        ("log", 0, ["system/swap_used_mb", "system/train_loop_samples_per_sec"]),
-        ("ckpt", 0, True),
-    ]
-    assert (tmp_path / "w.best.pt").exists()
-
-
 VM_STAT_OUT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                                   601727.
 Pageouts:                                       100.
@@ -430,38 +384,13 @@ def test_memory_sampler_window_is_empty_without_two_samples():
     assert sampler.window(since=0.0) == {}
 
 
-def test_step_memory_peaks_wraps_optimizer_step_and_resets(monkeypatch):
-    live = iter([100e6, 300e6, 50e6])
-    pool = iter([1e9, 2e9, 1.5e9])
-    monkeypatch.setattr(runner.torch.mps, "current_allocated_memory", lambda: next(live))
-    monkeypatch.setattr(runner.torch.mps, "driver_allocated_memory", lambda: next(pool))
-    steps = []
-    meta = types.SimpleNamespace(_optimizer_step=lambda loss: steps.append(loss) or True)
-    peaks = runner.StepMemoryPeaks(meta)
-    assert meta._optimizer_step("a") is True and meta._optimizer_step("b") is True
-    assert steps == ["a", "b"]
-    assert peaks.take() == {"peak_mps_live_mb": 300.0, "peak_mps_pool_mb": 2000.0}
-    meta._optimizer_step("c")
-    assert peaks.take() == {"peak_mps_live_mb": 50.0, "peak_mps_pool_mb": 1500.0}
-
-
-def test_epoch_recorder_adds_sampler_window_and_step_peaks(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner, "system_stats", lambda device: {})
-    sampler = types.SimpleNamespace(window=lambda since: {"swapout_mb_per_s": 2.0})
-    peaks = types.SimpleNamespace(take=lambda: {"peak_mps_live_mb": 9.0})
-    rec = runner.EpochRecorder("cpu", tmp_path / "b.pt", sampler=sampler, step_peaks=peaks)
-    rec.log({"train/time_taken": 2.0, "train/samples_per_sec": 4.0, "train/forward_sec": 1.0}, 0)
-    assert rec.epochs[0]["swapout_mb_per_s"] == 2.0
-    assert rec.epochs[0]["peak_mps_live_mb"] == 9.0
-
-
-def test_engine_flag_defaults_to_legacy():
-    assert runner.build_parser().parse_args([]).engine == "legacy"
-    assert runner.build_parser().parse_args(["--engine", "lightning"]).engine == "lightning"
+def test_engine_flag_is_gone():
+    with pytest.raises(SystemExit):
+        runner.build_parser().parse_args(["--engine", "lightning"])
 
 
 def test_run_tags_record_the_engine():
-    args = runner.build_parser().parse_args(["--engine", "lightning"])
+    args = runner.build_parser().parse_args([])
     setup = types.SimpleNamespace(
         dataset_dict={("coralnet", "train"): [0], ("coralnet", "val"): [0]},
         meta_model=types.SimpleNamespace(amp_device_type="cpu", use_amp=False, amp_dtype=None),
@@ -470,7 +399,7 @@ def test_run_tags_record_the_engine():
     assert runner.run_tags(args, setup, prov)["engine"] == "lightning"
 
 
-def test_local_run_recorder_matches_epoch_recorder(tmp_path, monkeypatch):
+def test_local_run_recorder_records_throughput_peaks_and_system_stats(tmp_path, monkeypatch):
     from mermaidseg.model.callbacks import EpochTiming
 
     monkeypatch.setattr(runner, "system_stats", lambda device: {"swap_used_mb": 1.0})
@@ -496,21 +425,9 @@ def test_local_run_recorder_matches_epoch_recorder(tmp_path, monkeypatch):
             save_model_checkpoint=lambda *a, **k: None,
         )
 
-    legacy_calls: list = []
-    meta = types.SimpleNamespace(_optimizer_step=lambda loss: True, model=nn.Linear(2, 2))
-    legacy = runner.EpochRecorder(
-        device,
-        tmp_path / "legacy.best.pt",
-        mlflow_logger=fake_logger(legacy_calls),
-        sampler=sampler,
-        step_peaks=runner.StepMemoryPeaks(meta),
-    )
-    meta._optimizer_step("loss")
-    legacy.log(timing, step=0)
-
-    lightning_calls: list = []
+    calls: list = []
     recorder = runner.LocalRunRecorder(
-        device, tmp_path / "lightning.best.pt", logger=fake_logger(lightning_calls), sampler=sampler
+        device, tmp_path / "lightning.best.pt", logger=fake_logger(calls), sampler=sampler
     )
     epoch_timing = EpochTiming()
     epoch_timing.last_epoch = dict(timing)
@@ -524,13 +441,11 @@ def test_local_run_recorder_matches_epoch_recorder(tmp_path, monkeypatch):
     recorder.on_train_batch_end(trainer, module, None, None, 0)
     recorder.on_validation_end(trainer, module)
 
-    assert recorder.epochs == legacy.epochs
     assert recorder.epochs[0]["train_loop_samples_per_sec"] == 20.0
     assert recorder.epochs[0]["peak_mps_live_mb"] == 300.0
-    # EpochRecorder also forwards train_model's metrics; the recorder logs system/* only
-    # (EpochReporter logs the metrics on this engine).
-    legacy_system = [(s, d) for s, d in legacy_calls if any(k.startswith("system/") for k in d)]
-    assert legacy_system and lightning_calls == legacy_system
+    assert recorder.epochs[0]["peak_mps_pool_mb"] == 2000.0
+    # The recorder logs system/* only, once per epoch (EpochReporter logs the metrics).
+    assert calls == [(0, {f"system/{k}": v for k, v in recorder.epochs[0].items()})]
     # Not a new best: no weights written.
     assert not (tmp_path / "lightning.best.pt").exists()
 
@@ -556,7 +471,7 @@ def test_local_run_recorder_writes_best_pt_and_needs_epoch_timing(tmp_path, monk
     recorder.on_validation_end(trainer, module)
     saved = torch.load(tmp_path / "w.best.pt", weights_only=True)
     assert saved["epoch"] == 3 and set(saved["state_dict"]) == {"1.weight", "1.bias"}
-    # No train-loop timing keys: loop throughput is NaN, as EpochRecorder reports it.
+    # No train-loop timing keys: loop throughput is NaN.
     assert np.isnan(recorder.epochs[3]["train_loop_samples_per_sec"])
 
 
@@ -564,7 +479,7 @@ def test_local_run_recorder_writes_best_pt_and_needs_epoch_timing(tmp_path, monk
 # On MPS the final eval also checks the model is back on the device after fit(), whose
 # Trainer teardown moves it to the CPU.
 @pytest.mark.parametrize("device", ["cpu", pytest.param("mps", marks=pytest.mark.mps)])
-def test_lightning_engine_writes_best_pt_in_legacy_format(
+def test_run_writes_best_pt_with_trainable_weights(
     tmp_path, monkeypatch, mock_dinov3_encoder, device
 ):
     import mermaidseg.model.models
@@ -589,7 +504,7 @@ def test_lightning_engine_writes_best_pt_in_legacy_format(
         "argv",
         ["local_train_coralnet.py", "--root", str(train_root), str(val_root)]
         + ["--val-mode", "source", "--val-sources", "20", "--min-image-side", "0"]
-        + ["--engine", "lightning", "--epochs", "2", "--iters-per-epoch", "2"]
+        + ["--epochs", "2", "--iters-per-epoch", "2"]
         + ["--val-iters", "1", "--batch-size", "2", "--device", device, "--no-mlflow"]
         + ["--out", str(out)],
     )
@@ -602,7 +517,6 @@ def test_lightning_engine_writes_best_pt_in_legacy_format(
     assert all(k.startswith("head.") for k in saved["state_dict"])
     (results_json,) = out.glob("local-coralnet-*.json")
     payload = json.loads(results_json.read_text())
-    assert payload["args"]["engine"] == "lightning"
     assert set(payload["results"]) == {"0", "1"}
     assert "validation_metrics" in payload["results"]["0"]
     assert set(payload["epoch_system_stats"]) == {"0", "1"}

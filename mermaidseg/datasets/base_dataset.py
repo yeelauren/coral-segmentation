@@ -51,7 +51,7 @@ _rss_getitem_count = 0
 # (`num_load_failures`) is always exact; only the rich per-failure dicts are bounded, so a
 # systemic failure (which would otherwise append a dict every sample for the whole run) can't grow
 # `_load_failures` without bound in each forked worker. 1000 records is plenty to diagnose a
-# pattern; the count still drives the per-epoch failure-rate guard in model/train.py.
+# pattern; the count still drives the per-epoch failure-rate guard in model/callbacks.py.
 _LOAD_FAILURE_RECORD_CAP = 1000
 
 
@@ -473,7 +473,7 @@ class BaseCoralDataset(Dataset[tuple[torch.Tensor | NDArray[Any], Any]]):
     def _record_load_failure(
         self, image_id: Any, row_kwargs: dict[str, Any], error: Exception
     ) -> None:
-        # Always count (the failure-rate guard in model/train.py reads num_load_failures()); only
+        # Always count (the failure-rate guard in model/callbacks.py reads num_load_failures()); only
         # the rich record list is capped, so a systemic failure can't grow RSS without bound in
         # each forked worker (see _LOAD_FAILURE_RECORD_CAP).
         self._load_failure_count += 1

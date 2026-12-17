@@ -78,7 +78,7 @@ def test_validation_runs_in_eval_mode_and_training_returns_to_train_mode(monkeyp
     model = meta.model
 
     meta.train_epoch(_loader())
-    meta.model.eval()  # what train_model does before validation
+    meta.model.eval()  # as a validation epoch leaves it
     meta.validation_epoch(_loader())
     meta.train_epoch(_loader())
 

@@ -53,7 +53,7 @@ The expected cell order for training notebooks:
 6. DataLoader creation (train/val/test splits)
 7. Model creation (MetaModel)
 8. Logger setup (Logger)
-9. Training (train_model)
+9. Training (fit from mermaidseg.model.fit)
 10. Evaluation / visualization
 ```
 

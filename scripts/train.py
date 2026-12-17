@@ -52,9 +52,7 @@ from torch.utils.data import DataLoader
 
 from mermaidseg.experiment import Experiment, ExperimentSpec
 from mermaidseg.logger import Logger
-from mermaidseg.model.checkpoint import restore_training_state
 from mermaidseg.model.fit import fit
-from mermaidseg.model.train import train_model
 
 _METADATA = Path("/opt/ml/metadata/resource-metadata.json")
 
@@ -142,17 +140,17 @@ def _identity(batch: object) -> object:
 
 
 def _single_batch_loader(batch: object) -> DataLoader:
-    """A real one-batch loader for ``fit()``, which rejects the list of batches the legacy
-    dry run uses (Lightning's ``CombinedLoader`` would flatten it)."""
+    """A real one-batch loader for ``fit()``, which rejects a plain list of batches
+    (Lightning's ``CombinedLoader`` would flatten it)."""
     return DataLoader([batch], batch_size=None, collate_fn=_identity)
 
 
-def _lightning_resume_ckpt(logger: Logger) -> str | None:
-    """The ``.ckpt`` a spot restart resumes the Lightning engine from, or ``None`` to
-    start fresh.
+def _resume_ckpt(logger: Logger) -> str | None:
+    """The ``.ckpt`` a spot restart resumes from, or ``None`` to start fresh.
 
-    ``fit()`` resumes from the ``.ckpt`` files ``CheckpointExport`` writes; a checkpoint a
-    legacy run uploaded is a different format, so it is skipped with a warning.
+    ``fit()`` resumes from the ``.ckpt`` files ``CheckpointExport`` writes. A checkpoint
+    uploaded by the removed ``train_model`` loop is a different format, so it is skipped
+    with a warning.
     """
     if not logger.resumed:
         return None
@@ -165,8 +163,8 @@ def _lightning_resume_ckpt(logger: Logger) -> str | None:
     if not str(checkpoint_path).endswith(".ckpt"):
         logging.warning(
             "Logger resumed a run, but its latest checkpoint (%s) is not a Lightning .ckpt; "
-            "legacy checkpoints can't resume the Lightning engine, so training starts from "
-            "epoch 0",
+            "checkpoints from the removed train_model loop can't be resumed, so training "
+            "starts from epoch 0",
             checkpoint_path,
         )
         return None
@@ -341,7 +339,6 @@ def _run_training(args: argparse.Namespace) -> None:
         (len(train_loader) + len(val_loader)) * cfg.training.batch_size,
     )
 
-    lightning = experiment.overrides.engine == "lightning"
     report_written = False
 
     def _write_failure_reports_once() -> None:
@@ -362,9 +359,9 @@ def _run_training(args: argparse.Namespace) -> None:
             cfg.training.epochs = max_dry_epochs
             logging.info("Dry run: capping epochs %d → %d", actual_epochs, max_dry_epochs)
         logging.info("Dry run: limiting to 1 batch per epoch")
-        # fit() takes loaders, not lists of batches, so on the Lightning engine each first
-        # batch goes into a real one-batch loader.
-        one_batch = _single_batch_loader if lightning else (lambda batch: [batch])
+        # fit() takes loaders, not lists of batches, so each first batch goes into a real
+        # one-batch loader.
+        one_batch = _single_batch_loader
         try:
             train_loader = one_batch(_take_first_non_empty_batch(train_loader, "train"))
             val_loader = one_batch(_take_first_non_empty_batch(val_loader, "val"))
@@ -409,66 +406,31 @@ def _run_training(args: argparse.Namespace) -> None:
         )
 
         # Managed-Spot resume: if the Logger reattached to a prior run for this job (via the
-        # MERMAIDSEG_RUN_ID the launcher injects), restore model/optimizer/scheduler/epoch from
-        # that run's latest checkpoint and continue where it left off. On a first launch (no prior
-        # run, or no checkpoint yet) start_epoch stays -1 and training begins at epoch 0.
-        start_epoch = -1
-        resume_ckpt: str | None = None
-        if lightning:
-            resume_ckpt = _lightning_resume_ckpt(logger)
-        elif logger.resumed:
-            checkpoint_path = logger.download_latest_checkpoint()
-            if checkpoint_path is not None:
-                checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-                start_epoch = restore_training_state(
-                    meta_model.model,
-                    meta_model.optimizer,
-                    checkpoint,
-                    scheduler=getattr(meta_model, "scheduler", None),
-                )
-                meta_model.load_warmup_state_dict(checkpoint.get("warmup_state"))
-                logging.info("Resuming training from epoch %d (spot restart)", start_epoch)
-            else:
-                logging.warning(
-                    "Logger resumed a run but found no checkpoint artifact; starting from epoch 0"
-                )
+        # MERMAIDSEG_RUN_ID the launcher injects), fit() restores the weights, optimizer,
+        # schedulers, early-stopping patience and epoch count from that run's latest .ckpt.
+        # On a first launch (no prior run, or no checkpoint yet) training begins at epoch 0.
+        resume_ckpt = _resume_ckpt(logger)
 
         try:
-            if lightning:
-                fit(
-                    meta_model,
-                    evaluator,
-                    train_loader,
-                    val_loader,
-                    dataset_val_loaders=dataset_val_loaders,
-                    logger=logger,
-                    epochs=cfg.training.epochs,
-                    # fit() doesn't read Logger.log_checkpoint.
-                    log_checkpoint=cfg_logger.logger.get("log_checkpoint", 50),
-                    checkpoint_dir=logger.checkpoint_dir,
-                    metric_of_interest=experiment.overrides.metric_of_interest,
-                    early_stopping=experiment.overrides.early_stopping,
-                    early_stopping_patience=experiment.overrides.early_stopping_patience,
-                    early_stopping_min_delta=experiment.overrides.early_stopping_min_delta,
-                    ckpt_path=resume_ckpt,
-                )
-            else:
-                # test_loader is None: the multi-dataset config does not define test splits
-                # yet, so there is no test data to evaluate (see data_config.yaml).
-                train_model(
-                    meta_model=meta_model,
-                    evaluator=evaluator,
-                    train_loader=train_loader,
-                    val_loader=val_loader,
-                    test_loader=None,
-                    dataset_val_loaders=dataset_val_loaders,
-                    logger=logger,
-                    start_epoch=start_epoch,
-                    metric_of_interest=experiment.overrides.metric_of_interest,
-                    early_stopping=experiment.overrides.early_stopping,
-                    early_stopping_patience=experiment.overrides.early_stopping_patience,
-                    early_stopping_min_delta=experiment.overrides.early_stopping_min_delta,
-                )
+            # No test loader: the multi-dataset config does not define test splits yet
+            # (see data_config.yaml), so there is no test data to evaluate.
+            fit(
+                meta_model,
+                evaluator,
+                train_loader,
+                val_loader,
+                dataset_val_loaders=dataset_val_loaders,
+                logger=logger,
+                epochs=cfg.training.epochs,
+                # fit() doesn't read Logger.log_checkpoint.
+                log_checkpoint=cfg_logger.logger.get("log_checkpoint", 50),
+                checkpoint_dir=logger.checkpoint_dir,
+                metric_of_interest=experiment.overrides.metric_of_interest,
+                early_stopping=experiment.overrides.early_stopping,
+                early_stopping_patience=experiment.overrides.early_stopping_patience,
+                early_stopping_min_delta=experiment.overrides.early_stopping_min_delta,
+                ckpt_path=resume_ckpt,
+            )
         finally:
             _write_failure_reports_once()
         logging.info("Training complete")

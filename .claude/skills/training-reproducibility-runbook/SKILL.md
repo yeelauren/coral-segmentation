@@ -33,10 +33,12 @@ Make a MermaidSeg run reproducible and traceable. Each item says what the code a
 
 ## Checkpoints (what the code does)
 
-`Logger.save_model_checkpoint` (`mermaidseg/logger.py`) writes
-`<checkpoint_dir>/model_checkpoints/<run_name>/model_epoch<N>` containing:
+During training, `CheckpointExport` (`mermaidseg/model/checkpoint_export.py`) writes a Lightning
+checkpoint to `<checkpoint_dir>/model_checkpoints/<run_name>/model_epoch<N>.ckpt` on a new best
+epoch or every `log_checkpoint` epochs, and hands it to `Logger.save_model_checkpoint`
+(`mermaidseg/logger.py`). The file contains:
 
-- `config`, `model_state_dict`, `optimizer_state_dict`, `scheduler_state_dict` (when there is a scheduler), `warmup_state` (LR-warmup progress), `epoch`, `timestamp`, `metrics`, `excludes_frozen_params`
+- Lightning's resume state (`state_dict`, optimizer state, callback state including early stopping, loop counters) plus `batches_seen`, `scheduler_state`, `warmup_state` (LR-warmup progress), `best_monitor` and `excludes_frozen_params`
 
 On a new best epoch it also logs a lean `best-model/model.pt` (weights and metrics only, no
 optimizer, scheduler or warmup state) plus `best-model/metadata.json`, and sets the `best_model_logged` /
@@ -48,8 +50,8 @@ It also uploads the file to the MLflow run under `checkpoints/`. Names come from
 
 ## Resume vs fork
 
-- **Resume** (same run, interrupted) is automatic for SageMaker spot interruptions. The launcher sets `MERMAIDSEG_RUN_ID`; on restart the logger reattaches to that MLflow run and `scripts/train.py` restores model, optimizer, scheduler and epoch from its latest checkpoint (`restore_training_state`), then LR-warmup progress (`MetaModel.load_warmup_state_dict`; a checkpoint saved before warmup state existed is treated as past warmup). RNG, the AMP `GradScaler` and early-stopping state are not restored, so a resumed run isn't bit-identical. There is no manual `--resume` flag.
-- **Warm start** (`--model-checkpoint <path>`) loads model weights only. The optimizer, scheduler and epoch start fresh, so it's a new run: give it a new `run-name`.
+- **Resume** (same run, interrupted) is automatic for SageMaker spot interruptions. The launcher sets `MERMAIDSEG_RUN_ID`; on restart the logger reattaches to that MLflow run and `scripts/train.py` passes its latest `.ckpt` to `fit(ckpt_path=...)`, which restores weights, optimizer, schedulers, LR-warmup progress, early-stopping patience and the epoch count. RNG state is not in the checkpoint, so a resumed run isn't bit-identical. The AMP `GradScaler` state is saved and restored where Lightning uses a scaler (`16-mixed`; `bf16-mixed` has none); this is read from Lightning 2.6.6's code, not exercised by a test here. If the latest checkpoint is not a `.ckpt` (a run started before the Lightning loop), it can't be resumed: `scripts/train.py` logs a warning and starts from epoch 0. There is no manual `--resume` flag.
+- **Warm start** (`--model-checkpoint <path>`) loads model weights only, from `best-model/model.pt` or a training `.ckpt`. The optimizer, scheduler and epoch start fresh, so it's a new run: give it a new `run-name`.
 - **Fork** (any hyperparameter change): copy the run YAML to a new file, change it, and give it a new `run-name`. Never edit a run YAML that has already run. A run trained with mixed hyperparameters can't be reproduced.
 
 ## What gets logged to MLflow
