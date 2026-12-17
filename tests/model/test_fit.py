@@ -319,6 +319,42 @@ def test_fit_rejects_zero_iterations(monkeypatch, tmp_path, field):
         )
 
 
+def test_fit_rejects_an_unknown_metric_of_interest(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="Unsupported metric_of_interest"):
+        fit(
+            _meta(monkeypatch, iters=1, epochs=1),
+            _evaluator(),
+            _batches(1, seed=1),
+            _batches(1, seed=2),
+            metric_of_interest="precision",
+            checkpoint_dir=str(tmp_path),
+        )
+
+
+@pytest.mark.parametrize(
+    ("metric", "values", "best_epochs"),
+    [("miou", [0.7, 0.6, 0.8], [0, 2]), ("loss", [1.0, 0.8, 0.9], [0, 1])],
+)
+def test_fit_saves_on_improvement_in_the_metric_direction(
+    monkeypatch, tmp_path, metric, values, best_epochs
+):
+    """miou is maximised and loss minimised; with ``log_checkpoint=None`` only a new best
+    epoch is saved."""
+    _metric_sequence(monkeypatch, values)
+    logger = _RecordingLogger(str(tmp_path))
+    fit(
+        _meta(monkeypatch, iters=1, epochs=len(values)),
+        _evaluator(),
+        _batches(1, seed=1),
+        _batches(1, seed=2),
+        logger=logger,
+        metric_of_interest=metric,
+        log_checkpoint=None,
+        checkpoint_dir=str(tmp_path),
+    )
+    assert logger.saves == best_epochs
+
+
 @pytest.mark.parametrize("empty", ["val", "dataset"])
 def test_fit_rejects_an_empty_validation_loader(monkeypatch, tmp_path, empty):
     """Lightning skips validation without a word when a loader has no batches, so the run

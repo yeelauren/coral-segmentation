@@ -187,9 +187,6 @@ class Overrides(BaseModel):
     auto_shutdown: bool = Field(
         False, description="stop the SageMaker space after a clean training finish"
     )
-    engine: Literal["legacy", "lightning"] = Field(
-        "lightning", description="training loop: the Lightning fit() or legacy train_model"
-    )
     device: Literal["auto", "cuda", "mps", "cpu"] = Field(
         "auto", description="compute device; auto picks cuda, then mps, then cpu"
     )

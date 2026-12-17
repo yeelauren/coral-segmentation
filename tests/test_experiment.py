@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 import torch
 import yaml
+from pydantic import ValidationError
 
 from mermaidseg.config_schema import LoggerConfig, ModelConfig, TrainingConfig
 from mermaidseg.experiment import (
@@ -525,13 +526,13 @@ def test_cli_bool_flags_accept_both_forms():
     assert o.early_stopping is True and o.persistent_workers is False
 
 
-def test_overrides_engine_and_device_defaults():
+def test_overrides_device_default_and_no_engine_flag():
     o = Overrides()
-    assert (o.engine, o.device) == ("lightning", "auto")
-    ns = _parser().parse_args(["--engine", "legacy", "--device", "cpu"])
-    o = Overrides.from_namespace(ns)
-    assert (o.engine, o.device) == ("legacy", "cpu")
-    for bad in (["--engine", "keras"], ["--device", "tpu"]):
+    assert o.device == "auto"
+    ns = _parser().parse_args(["--device", "cpu"])
+    assert Overrides.from_namespace(ns).device == "cpu"
+    # The engine switch went with the train_model loop.
+    for bad in (["--engine", "lightning"], ["--device", "tpu"]):
         with pytest.raises(SystemExit):
             _parser().parse_args(bad)
 
@@ -603,18 +604,21 @@ def test_from_args_run_yaml_then_explicit_flags_win(monkeypatch):
     assert exp.spec.config_training == "configs/training_config_dinov3_focal.yaml"
 
 
-def test_run_yaml_engine_and_device_overrides_reach_train_py(tmp_path):
-    """The SageMaker entrypoint passes only ``--run-yaml``, so ``engine:`` and ``device:``
-    in the YAML's overrides are how a launched job picks the Lightning engine; a flag
-    still wins."""
-    run = _write(
-        tmp_path,
-        {"config": _config_block(overrides={"engine": "lightning", "device": "cuda"})},
-    )
+def test_run_yaml_device_override_reaches_train_py_and_engine_is_rejected(tmp_path):
+    """The SageMaker entrypoint passes only ``--run-yaml``, so ``device:`` in the YAML's
+    overrides is how a launched job picks its device; a flag still wins. ``engine:`` went
+    with the ``train_model`` loop, so a run YAML that still sets it fails validation."""
+    run = _write(tmp_path, {"config": _config_block(overrides={"device": "cuda"})})
     spec = ExperimentSpec.from_args(argparse.Namespace(run_yaml=str(run)))
-    assert (spec.overrides.engine, spec.overrides.device) == ("lightning", "cuda")
-    spec = ExperimentSpec.from_args(argparse.Namespace(run_yaml=str(run), engine="legacy"))
-    assert (spec.overrides.engine, spec.overrides.device) == ("legacy", "cuda")
+    assert spec.overrides.device == "cuda"
+    spec = ExperimentSpec.from_args(argparse.Namespace(run_yaml=str(run), device="cpu"))
+    assert spec.overrides.device == "cpu"
+
+    old = tmp_path / "old"
+    old.mkdir()
+    run = _write(old, {"config": _config_block(overrides={"engine": "legacy"})})
+    with pytest.raises(ValidationError, match="engine"):
+        ExperimentSpec.from_args(argparse.Namespace(run_yaml=str(run)))
 
 
 def test_run_yaml_false_bool_override_is_applied(tmp_path, monkeypatch):

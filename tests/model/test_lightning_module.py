@@ -293,8 +293,8 @@ def test_train_eval_modes(monkeypatch):
 
 @pytest.mark.filterwarnings(_EVAL_MODE_ERROR)
 def test_model_built_in_eval_mode_trains_in_train_mode(monkeypatch):
-    """Pretrained encoders come back from ``from_pretrained`` in eval mode; legacy
-    ``_run_epoch`` forces train mode, and Lightning doesn't."""
+    """Pretrained encoders come back from ``from_pretrained`` in eval mode, and
+    Lightning doesn't put the model in train mode itself."""
     torch.manual_seed(0)
     meta = _make_meta(monkeypatch, iters_train=2, iters_val=2)
     meta.model.eval()
@@ -320,7 +320,7 @@ def test_encoder_freeze_follows_train_mode_and_survives_validation(monkeypatch):
     )
 
     events = meta.model.events[events_before_fit:]
-    # train() first, then the freeze, once per fit, as legacy _run_epoch orders them.
+    # train() first, then the freeze, once per fit.
     assert events[:2] == ["train", "freeze"]
     assert events.count("freeze") == 1
     # (model.training, encoder.training, encoder frozen): validation's mode restore brings

@@ -386,7 +386,7 @@ def test_timing_fills_last_epoch(monkeypatch):
 
 
 def test_forward_sec_leaves_out_metric_bookkeeping(monkeypatch):
-    """Legacy ``train/forward_sec`` covers forward and loss only; the running-loss
+    """``train/forward_sec`` covers forward and loss only; the running-loss
     ``.item()`` and ``accumulate_metrics`` fall in no bucket. ``training_step`` runs them
     before backward, inside ``EpochTiming``'s forward window, so they must be taken out."""
     iters, sleep_sec = 2, 0.25

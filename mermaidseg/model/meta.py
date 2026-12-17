@@ -577,8 +577,7 @@ class MetaModel:
         """Map one batch's source labels to targets (and concepts) on-device, then
         predict and score it with :meth:`batch_predict_loss`.
 
-        The one step body both training engines call (``_run_epoch`` and
-        ``SegmentationModule``), so their label mapping and loss can't drift apart.
+        The one step body both ``_run_epoch`` and ``SegmentationModule`` call, so their label mapping and loss can't drift apart.
         ``forward_autocast`` is passed through to :meth:`batch_predict_loss`.
         """
         images = images.to(self.device).float()
@@ -653,8 +652,8 @@ class MetaModel:
         apart (the structural cause of the historical ``val = 0.0`` bug).
         """
         train = role == "train"
-        # Set the mode here, not in callers: ``train_model`` switches to eval mode for
-        # validation, and without this every epoch after the first trained with dropout off.
+        # Set the mode here, not in callers: a validation epoch leaves eval mode
+        # behind, and without this every epoch after the first trained with dropout off.
         self.model.train(train)
         if train and self.freeze_encoder and hasattr(self.model, "freeze_encoder"):
             self.model.freeze_encoder()

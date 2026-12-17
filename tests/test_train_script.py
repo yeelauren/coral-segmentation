@@ -1,4 +1,4 @@
-"""``scripts/train.py --engine lightning``: the dry run, and SIGTERM during ``fit()``.
+"""``scripts/train.py``: the dry run, SIGTERM during ``fit()`` and the spot-resume choice.
 
 Offline and on CPU: ``tests/_train_harness.py`` swaps in synthetic datasets and a stub encoder.
 """
@@ -40,8 +40,8 @@ def restore_sigterm():
 
 
 @pytest.mark.smoke
-def test_dry_run_lightning_engine(tmp_path, monkeypatch, restore_sigterm):
-    """``--dry-run --engine lightning`` exits 0 and logs ``validation/miou`` from step 0;
+def test_dry_run(tmp_path, monkeypatch, restore_sigterm):
+    """``--dry-run`` exits 0 and logs ``validation/miou`` from step 0;
     the 5 configured epochs are capped at 3."""
     from scripts.train import main
 
@@ -52,8 +52,6 @@ def test_dry_run_lightning_engine(tmp_path, monkeypatch, restore_sigterm):
         "train.py",
         *write_configs(tmp_path),
         "--dry-run",
-        "--engine",
-        "lightning",
         "--log-dir",
         str(tmp_path / "logs"),
     ]
@@ -68,7 +66,7 @@ def test_dry_run_lightning_engine(tmp_path, monkeypatch, restore_sigterm):
 
 
 @pytest.mark.smoke
-def test_sigterm_during_lightning_fit_exits_cleanly(tmp_path):
+def test_sigterm_during_fit_exits_cleanly(tmp_path):
     """Lightning composes its SIGTERM notifier with the handler installed before
     ``Trainer.fit``; ours still runs: exit code 0 and ``train.pid`` removed."""
     log_dir = tmp_path / "logs"
@@ -78,8 +76,6 @@ def test_sigterm_during_lightning_fit_exits_cleanly(tmp_path):
         str(HARNESS),
         *write_configs(tmp_path),
         "--dry-run",
-        "--engine",
-        "lightning",
         "--log-dir",
         str(log_dir),
     ]
@@ -125,19 +121,19 @@ class _FakeLogger:
     ("resumed", "latest", "expected", "downloads", "warning"),
     [
         (True, "/tmp/run/model_epoch3.ckpt", "/tmp/run/model_epoch3.ckpt", 1, None),
-        (True, "/tmp/run/epoch3.pt", None, 1, "legacy checkpoints can't resume"),
+        (True, "/tmp/run/epoch3.pt", None, 1, "can't be resumed"),
         (True, None, None, 1, "found no checkpoint artifact"),
         (False, "/tmp/run/model_epoch3.ckpt", None, 0, None),
     ],
-    ids=["ckpt", "legacy-pt", "no-artifact", "not-resumed"],
+    ids=["ckpt", "old-loop-pt", "no-artifact", "not-resumed"],
 )
-def test_lightning_resume_ckpt_choice(resumed, latest, expected, downloads, warning, caplog):
+def test_resume_ckpt_choice(resumed, latest, expected, downloads, warning, caplog):
     """A spot restart resumes only from a ``.ckpt``; anything else starts fresh, loudly."""
-    from scripts.train import _lightning_resume_ckpt
+    from scripts.train import _resume_ckpt
 
     fake = _FakeLogger(resumed=resumed, latest=latest)
     with caplog.at_level("WARNING"):
-        assert _lightning_resume_ckpt(fake) == expected
+        assert _resume_ckpt(fake) == expected
     assert fake.downloads == downloads
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     if warning is None:

@@ -74,8 +74,7 @@ compare-local-coralnet:
 	HF_HUB_OFFLINE=1 uv run python scripts/diagnostics/local_loss_compare_coralnet.py $(COMPARE_CORALNET_ARGS)
 
 # --- Local CoralNet training on the downloaded subset (no AWS) ---
-# Runs the real dataset -> registry -> fit() path (scripts/diagnostics/local_train_coralnet.py;
-# LOCAL_ENGINE=legacy trains through train_model instead)
+# Runs the real dataset -> registry -> fit() path (scripts/diagnostics/local_train_coralnet.py)
 # on data/coralnet_local_subset, on MPS/CUDA/CPU. Val holds out ~15% of every source's images
 # (--val-mode images); use --val-mode source for the whole-source 5086 holdout. Logs + a results
 # JSON (with per-class IoU and class names) land in LOCAL_RUNS_DIR (gitignored under data/).
@@ -89,8 +88,6 @@ LOCAL_CORALNET_TAG  ?= custom
 # bf16 autocast on MPS: ~1.6x (frozen) / 1.27x (LoRA) faster with the same val mIoU (#208).
 # LOCAL_AMP=--no-mixed-precision for an fp32 run; LOCAL_AMP= to keep the training config's setting.
 LOCAL_AMP           ?= --mixed-precision
-# Training loop: lightning (fit) or legacy (train_model). Each run is tagged engine=<engine>.
-LOCAL_ENGINE        ?= lightning
 # Runs log to a LOCAL MLflow server (start it with `make mlflow-local`), experiment
 # local-coralnet, never the SageMaker one. LOCAL_MLFLOW_URI= runs without tracking.
 # Each run is tagged recipe=<smoke|short|long|custom>; add your own with
@@ -106,7 +103,6 @@ local-coralnet:
 	mkdir -p $(LOCAL_RUNS_DIR)
 	HF_HUB_OFFLINE=1 uv run python scripts/diagnostics/local_train_coralnet.py \
 		--root $(CORALNET_LOCAL_ROOT) --out $(LOCAL_RUNS_DIR) $(LOCAL_CORALNET_ARGS) $(LOCAL_AMP) \
-		--engine $(LOCAL_ENGINE) \
 		$(if $(LOCAL_MLFLOW_URI),--mlflow-uri $(LOCAL_MLFLOW_URI),--no-mlflow) \
 		--tag recipe=$(LOCAL_CORALNET_TAG) $(foreach t,$(LOCAL_TAGS),--tag $(t)) \
 		$(if $(LOCAL_NOTE),--note "$(LOCAL_NOTE)",) \

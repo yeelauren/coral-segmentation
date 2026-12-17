@@ -1,4 +1,4 @@
-"""Lightning port of ``train_model``'s per-epoch loop: steps, metrics and the epoch record.
+"""The training loop as a Lightning module: steps, metrics and the epoch record.
 
 "Our epoch" is ``iters_per_train_epoch`` training batches, counting skipped and empty ones,
 as ``MetaModel._run_epoch`` counts them. The Trainer validates every
@@ -41,8 +41,8 @@ class EpochRecord:
     """Everything one of our epochs produced, built at the end of its validation.
 
     ``train_metrics``, ``val_metrics`` and each ``per_dataset`` metrics dict hold the
-    evaluator's metrics plus the averaged loss components as ``loss/{name}``, the same
-    dicts ``train_model`` logs under ``train/``, ``validation/`` and
+    evaluator's metrics plus the averaged loss components as ``loss/{name}``, the
+    dicts ``EpochReporter`` logs under ``train/``, ``validation/`` and
     ``validation/{name}/``.
     """
 
@@ -100,8 +100,7 @@ def _normalize_module_keys(state_dict: dict[str, Any]) -> dict[str, Any]:
 
 
 class SegmentationModule(L.LightningModule):
-    """Trains a ``MetaModel`` under a Lightning ``Trainer`` with ``train_model``'s
-    semantics.
+    """Trains a ``MetaModel`` under a Lightning ``Trainer``.
 
     Validation dataloader 0 is the combined val loader; index ``i >= 1`` is
     ``val_loader_names[i - 1]``.
@@ -229,7 +228,7 @@ class SegmentationModule(L.LightningModule):
         optimizer_closure: Callable[[], Any] | None = None,
     ) -> None:
         # Under 16-mixed the GradScaler skips a step with inf/NaN grads and backs off its
-        # scale; a lower scale afterwards means the step didn't apply, as in legacy
+        # scale; a lower scale afterwards means the step didn't apply, as in
         # MetaModel._optimizer_step. Other precisions have no scaler.
         scaler = getattr(self.trainer.precision_plugin, "scaler", None)
         scale_before = scaler.get_scale() if scaler is not None else None
@@ -250,7 +249,7 @@ class SegmentationModule(L.LightningModule):
         this runs after the GradScaler has unscaled and inf-checked the grads, so the
         scaler skips the step itself and clearing the grads afterwards is safe.
         ``max_grad_norm`` of ``None`` or ``<= 0`` disables clipping and this check, as in
-        legacy ``MetaModel._optimizer_step``.
+        ``MetaModel._optimizer_step``.
         """
         max_norm = self.meta_model.max_grad_norm
         if max_norm is None or max_norm <= 0:
@@ -270,9 +269,9 @@ class SegmentationModule(L.LightningModule):
 
     def on_fit_start(self) -> None:
         # Lightning doesn't put the model in train mode (from_pretrained encoders arrive in
-        # eval mode); legacy _run_epoch does, then re-freezes. on_fit_start runs before
-        # Lightning's eval-mode check, and on resume too. Validation restores each module's
-        # captured mode afterwards, so this holds for the whole run.
+        # eval mode), so do it here and then re-freeze, as MetaModel._run_epoch does.
+        # on_fit_start runs before Lightning's eval-mode check, and on resume too. Validation
+        # restores each module's captured mode afterwards, so this holds for the whole run.
         self.model.train()
         if self.meta_model.freeze_encoder and hasattr(self.model, "freeze_encoder"):
             self.model.freeze_encoder()
@@ -313,8 +312,8 @@ class SegmentationModule(L.LightningModule):
             logger.warning("train_epoch: skipping non-finite loss (value=%s)", step.loss.item())
             self._step_skipped = True
             return None
-        # Legacy _run_epoch times none of this bookkeeping (it runs after the optimizer
-        # step there); here it runs before backward, so time it for EpochTiming to remove.
+        # This bookkeeping belongs in no timing bucket; it runs before backward, so time it
+        # for EpochTiming to remove from the forward window.
         start = self._synced_now()
         self._train_loss.add(step)
         self.samples_this_epoch += step.target_labels.size(0)
@@ -384,7 +383,7 @@ class SegmentationModule(L.LightningModule):
             per_dataset=per_dataset,
             monitor_value=monitor_value,
             is_best=is_best,
-            # After the scheduler step, as train_model logs train/lr.
+            # After the scheduler step: train/lr is the LR the next epoch starts with.
             lr=self.meta_model.optimizer.param_groups[0]["lr"],
         )
         self._train_loss = _RunningLoss()
@@ -393,8 +392,8 @@ class SegmentationModule(L.LightningModule):
         self.log(self.monitor_key, monitor_value, logger=False)
 
     def _step_scheduler(self, monitor_value: float) -> None:
-        """Step the main scheduler once per our epoch, only after warmup, as
-        ``train_model`` does after validation."""
+        """Step the main scheduler once per our epoch, only after warmup, after
+        validation."""
         meta = self.meta_model
         scheduler = meta.scheduler
         warmup_complete = (

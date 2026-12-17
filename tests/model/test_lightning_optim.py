@@ -35,7 +35,7 @@ _SKIP_WARNING = "ignore:`training_step` returned `None`:UserWarning"
 
 
 class _Head(nn.Module):
-    """Deterministic standard-mode stub (no dropout), so both engines train identically."""
+    """Deterministic standard-mode stub (no dropout), so training is repeatable."""
 
     def __init__(self, num_classes: int = NUM_CLASSES, in_ch: int = 3):
         super().__init__()
