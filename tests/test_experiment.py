@@ -670,6 +670,40 @@ class _SyntheticDataset:
         return 0
 
 
+def test_meta_model_passes_the_warm_start_path_not_a_model_kwarg(monkeypatch):
+    """``--model-checkpoint`` writes ``model.checkpoint``; it is the file to load weights
+    from, not an argument of the model class."""
+    import types
+
+    import mermaidseg.experiment as experiment_module
+    from mermaidseg.io import ConfigDict
+
+    seen: dict = {}
+    monkeypatch.setattr(experiment_module, "MetaModel", lambda **kwargs: seen.update(kwargs))
+    registry = types.SimpleNamespace(
+        target_id2label={1: "coral"},
+        num_target_classes=2,
+        num_concepts=0,
+        source_to_target=None,
+        source_to_concepts=None,
+        concept_matrix=None,
+        conceptid2labelid=lambda: None,
+        concept_value2id=None,
+    )
+    config = ConfigDict(
+        {
+            "run_name": "warm",
+            "model": {"name": "LinearDINOv3", "checkpoint": "weights.ckpt"},
+            "training": {},
+        }
+    )
+    fake = types.SimpleNamespace(config=config, registry=registry, device="cpu")
+    experiment_module.Experiment.meta_model(fake)
+    assert seen["model_checkpoint"] == "weights.ckpt"
+    assert "checkpoint" not in seen["model_kwargs"]
+    assert config.model.checkpoint == "weights.ckpt"  # the run config is left as it was
+
+
 def test_dry_run_assembles_offline(tmp_path, monkeypatch):
     """dry_run() assembles datasets -> registry -> (mocked) model -> evaluator and pulls
     one batch, offline: only MERMAID is active (identity mapping, no live API),
