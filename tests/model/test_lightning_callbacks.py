@@ -199,7 +199,8 @@ def _epoch_log_calls(names: list[str], *, last: bool) -> list[list[str]]:
         "train/time_taken",
         "train/samples_per_sec",
         "train/data_loading_pct",
-        "train/gpu_peak_memory_mb",
+        # Logged only where CUDA is available (not on CI runners).
+        *(["train/gpu_peak_memory_mb"] if torch.cuda.is_available() else []),
         *(["train/total_training_sec"] if last else []),
     ]
     return [
